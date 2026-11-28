@@ -1,27 +1,29 @@
 # MHGU Anime Toon
 
-给兼容的平光角色 Mod 加上基于镜头方向的卡通光照。运行时按实际绘制识别材质，新角色使用兼容的平光材质即可，无需把角色名加入名单。
+给兼容平光材质的角色 Mod 加上可调卡通光照。光照方向随镜头转动，支持亮暗、过渡、渐变配色、暗部透色、描边光和丝绸高光调节。
 
-## 下载与安装
+## 下载
 
-在 [GitHub Releases](https://github.com/Daozaa/MHGU-Anime-Toon/releases/latest) 按游戏版本下载 Windows 包。
-
-| 游戏版本 | 下载包 |
+| 游戏版本 | 下载 |
 | --- | --- |
-| MHGU Relink 0.3.4，`0.3.4-20261118-autor-sheathe` 构建 | `MHGU_Anime_Toon_v5.4_Relink_0.3.4.zip` |
-| MHGU Recomp 0.17.9 | `MHGU_Anime_Toon_v5.3_Recomp_0.17.9.zip` |
+| MHGU Recomp 0.20.5，内置 Forge 2.0，GU 1.4.0 游戏数据 | [Anime Toon v6.4](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v6.4) |
+| MHGU Relink 0.3.4，`0.3.4-20261118-autor-sheathe` 构建 | [Anime Toon v5.4](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v5.4) |
+| MHGU Recomp 0.17.9 | [Anime Toon v5.3](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v5.4) |
 
-关闭游戏，解压 ZIP，双击 `Install.cmd` 并选择游戏可执行文件所在目录。安装器会安装 Windows 着色模块和 Forge 面板，保留已有调参。安装后直接启动游戏。
+## 安装 v6.4
 
-## 游戏内调参
+- **Windows** 退出游戏，将 ZIP 中的整个 `Anime_Toon` 文件夹放入游戏的 `mods` 目录，再启动游戏。若已有同名旧版，先备份并将旧文件夹移出 `mods`。
+- **Android** 在 Recomp 设置的 Android 页选择「导入 Mod（ZIP）」，导入原 ZIP 后重启。Windows 已验证，Android 尚未实机验证。
 
-按 **Insert → Plugin UI → 卡通光照**。可以实时调节亮暗、明暗分界、过渡宽度和渐变配色，或取消勾选「启用光照」即时关闭。设置自动保存。「默认参数」恢复随包发布的画风。
+如需保留 v6.0 至 v6.3 的调参和自定义渐变，更新前备份 `romfs/nativeNX/anime_toon/` 下的 `settings.bin` 和 `ramp.txt`，更新后放回同一目录。
 
-支持冷紫、暖色和自定义 Ramp。自制横向 PNG 时从左到右对应暗面到亮面。将图片放在 `engine_modules/anime_toon`，在同目录 `anime_toon.ini` 设好 `RampFile`，重启后在面板选择「自定义」。可与人物渲染修复补丁同时使用。
+Windows 按 **Insert → Plugin UI → 卡通光照** 打开面板。Android 从 Recomp 设置的 **Mods → 打开 Forge 菜单** 进入。改动会自动保存，「默认参数」恢复随包发布的 18 项预设。
 
-## 源码
+v6.4 支持与人物渲染修复 v1.6 同时使用，兼容材质的角色可保留双面颜色、深度和屏幕阴影绘制。游戏会自动识别匹配的平光 Base Color 不透明或镂空材质。
 
-两个目标的目录都包含构建脚本、着色模块源码、Forge 面板及 Ramp。构建需要 Zig 0.15.2，详细命令见各目录的使用说明。
+## 源码与构建
 
+- [Recomp 0.20.5](recomp-0.20.5/README.md)
 - [Relink 0.3.4](relink-0.3.4/使用说明.md)
 - [Recomp 0.17.9](recomp-0.17.9/使用说明.md)
+
