@@ -1,41 +1,34 @@
 {
-  "version": "6.4",
-  "config_magic": "TON7",
+  "version": "7",
+  "config_magic": "AOC2",
   "controls": {
-    "LightCutoff": 30,
+    "LightCutoff": 25,
     "TransitionWidth": 100,
     "LightLevel": 100,
-    "DarkLevel": 60,
+    "DarkLevel": 65,
     "RampStrength": 30,
     "LightYaw": -60,
     "LightPitch": 0,
     "WarmShadows": 100,
-    "RimLight": 85,
+    "RimLight": 100,
     "RimWidth": 65,
     "RimWarmth": 100,
     "Satin": 100,
-    "SatinWidth": 85,
-    "BounceLight": 85,
-    "Saturation": 100,
-    "Enabled": 1,
+    "SatinWidth": 45,
+    "BounceLight": 65,
+    "Saturation": 115,
+    "HunterEnabled": 1,
     "RampPalette": 1,
-    "ShadowScatter": 25
-  },
-  "custom_ramp_rgb": [
-    [
-      174,
-      157,
-      215
-    ],
-    [
-      224,
-      193,
-      213
-    ],
-    [
-      251,
-      236,
-      219
-    ]
-  ]
+    "ShadowScatter": 100,
+    "PalicoEnabled": 1,
+    "AmbientOcclusion": 100,
+    "OcclusionRadius": 5,
+    "OcclusionRed": 163,
+    "OcclusionGreen": 59,
+    "OcclusionBlue": 59,
+    "Hue": -10,
+    "Contrast": 100,
+    "Gamma": 105,
+    "Brightness": -5
+  }
 }
