@@ -41,8 +41,7 @@ static void register_player_materials(const uint32_t *mrl)
             material[13] < 0x1C + mrl[3] * 76 + mrl[2] * 60 || material[13] > 0x100000)
             continue;
         const uint32_t *param = (const uint32_t *)(raw + material[13]);
-        unsigned flags = material[3] == MRL_FLAT_ALPHA_BLEND || material[3] == MRL_STRAIGHT_ALPHA_BLEND
-            ? PLAYER_FLAT_BLEND : 0;
+        unsigned flags = material[3] == MRL_FLAT_ALPHA_BLEND ? PLAYER_FLAT_BLEND : 0;
         for (unsigned p = 0; p < n && !flags; p++) {
             if (param[p * 3 + 2] == MRL_TRANSPARENCY && param[p * 3 + 1] == ALPHA_FROM_ALBEDO)
                 flags |= PLAYER_CUTOUT;
@@ -59,7 +58,7 @@ static void register_player_materials(const uint32_t *mrl)
             const uint32_t *texture = (const uint32_t *)(uintptr_t)slot[1];
             const uint32_t *native = (const uint32_t *)(uintptr_t)texture[52];
             if (native && native[13] > 0 && native[13] < REGISTER_SLOTS) {
-                unsigned tags = owner | (owner == PLAYER_ALBEDO ? flags : flags&PLAYER_FLAT_BLEND);
+                unsigned tags = owner | (owner == PLAYER_ALBEDO ? flags : 0);
                 player_texture[native[13]] |= tags;
                 unsigned new_tags = tags & ~logged_material;
                 if (new_tags) {

@@ -27,10 +27,7 @@ static void detect_render_fix(void)
 static void channel_state(uintptr_t command,const uint8_t *values)
 {
     State *s=state_for(command);
-    if(s){
-        s->color_mask=values[0]&15;
-        copy_bytes(s->channel_mode,values,sizeof(s->channel_mode));
-    }
+    if(s) s->color_mask=values[0]&15;
     game_channels(command,values);
 }
 
@@ -78,7 +75,7 @@ static bool bind_two_sided(const State *s,bool shaded,const DrawGeometry *draw)
 {
     enum { CULL_BACK=2 };
     if(!preserve_hunter_sides || !s || !s->depth_test ||
-       !(__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE)&PLAYER_ALBEDO) ||
+       !__atomic_load_n(&effect_enabled,__ATOMIC_ACQUIRE) ||
        !is_toon_geometry(s,shaded,draw) || !s->polygon_bound || s->polygon[0]!=CULL_BACK)
         return false;
 

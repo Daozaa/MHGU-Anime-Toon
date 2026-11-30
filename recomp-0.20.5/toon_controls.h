@@ -2,34 +2,24 @@
 #define ANIME_TOON_CONTROLS_H
 #include <stdint.h>
 #define TOON_CONTROLS(X) \
-    X(cutoff, "LightCutoff", "暗面范围", 25, 0, 100) \
+    X(cutoff, "LightCutoff", "暗面范围", 30, 0, 100) \
     X(width, "TransitionWidth", "过渡宽度", 100, 0, 100) \
     X(light, "LightLevel", "亮面亮度", 100, 0, 150) \
-    X(dark, "DarkLevel", "暗面亮度", 65, 0, 150) \
+    X(dark, "DarkLevel", "暗面亮度", 60, 0, 150) \
     X(ramp, "RampStrength", "渐变色强度", 30, 0, 100) \
     X(yaw, "LightYaw", "光源左右", -60, -180, 180) \
     X(pitch, "LightPitch", "光源高度", 0, -75, 75) \
     X(warm, "WarmShadows", "暗部色温", 100, 0, 100) \
-    X(rim, "RimLight", "边缘光强度", 100, 0, 100) \
+    X(rim, "RimLight", "边缘光强度", 85, 0, 100) \
     X(rim_width, "RimWidth", "边缘光宽度", 65, 0, 100) \
     X(rim_warm, "RimWarmth", "边缘光色温", 100, 0, 100) \
     X(satin, "Satin", "高光强度", 100, 0, 100) \
-    X(satin_width, "SatinWidth", "高光范围", 45, 0, 100) \
-    X(bounce, "BounceLight", "暗面补光", 65, 0, 100) \
-    X(saturation, "Saturation", "饱和度", 115, 0, 150) \
-    X(hunter_enabled, "HunterEnabled", "猎人", 1, 0, 1) \
+    X(satin_width, "SatinWidth", "高光范围", 85, 0, 100) \
+    X(bounce, "BounceLight", "暗面补光", 85, 0, 100) \
+    X(saturation, "Saturation", "饱和度", 100, 0, 150) \
+    X(enabled, "Enabled", "启用", 1, 0, 1) \
     X(palette, "RampPalette", "渐变配色", 1, 0, 3) \
-    X(scatter, "ShadowScatter", "暗部透色", 100, 0, 100) \
-    X(palico_enabled, "PalicoEnabled", "随从猫", 1, 0, 1) \
-    X(ao, "AmbientOcclusion", "遮蔽强度", 100, 0, 100) \
-    X(ao_radius, "OcclusionRadius", "遮蔽范围", 5, 2, 16) \
-    X(ao_red, "OcclusionRed", "红", 163, 0, 255) \
-    X(ao_green, "OcclusionGreen", "绿", 59, 0, 255) \
-    X(ao_blue, "OcclusionBlue", "蓝", 59, 0, 255) \
-    X(hue, "Hue", "色相", -10, -180, 180) \
-    X(contrast, "Contrast", "对比度", 100, 0, 200) \
-    X(gamma, "Gamma", "伽马", 105, 25, 250) \
-    X(brightness, "Brightness", "亮度", -5, -100, 100)
+    X(scatter, "ShadowScatter", "暗部透色", 25, 0, 100)
 #define TOON_ENUM(id, key, label, value, lo, hi) TOON_##id,
 enum { TOON_CONTROLS(TOON_ENUM) TOON_COUNT };
 #define TOON_DEFAULT(id, key, label, value, lo, hi) value,
