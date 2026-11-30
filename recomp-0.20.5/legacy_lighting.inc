@@ -1,11 +1,13 @@
 enum ShadeOption {
     SO_LUMA=0, SO_KEY=4, SO_BAND_SCALE=7, SO_BAND_BIAS=8, SO_DIFFUSE=9,
     SO_FILL=10, SO_BOUNCE=13, SO_DARK=14, SO_LIGHT=17,
-    SO_RAMP=18, SO_SATURATION=19, SO_RIM=20, SO_RIM_SCALE=23, SO_RIM_BIAS=24,
+    SO_RAMP=18, SO_RIM=20, SO_RIM_SCALE=23, SO_RIM_BIAS=24,
     SO_BACK=25, SO_SATIN=28, SO_SATIN_SCALE=29, SO_SATIN_BIAS=30,
     SO_SCATTER=31, SO_RIM_AMBIENT=32, SO_RIM_DIRECTION=33,
     SO_HIGHLIGHT_KNEE=34, SO_HIGHLIGHT_RANGE=35,
-    SO_CORE_SCALE=36, SO_CORE_BIAS=37,
+    SO_CORE_SCALE=36, SO_CORE_BIAS=37, SO_AO_STRENGTH=38, SO_AO_RADIUS=39, SO_AO_INK=40,
+    SO_GRADE_ACTIVE=43, SO_CONTRAST=44, SO_COLOR_BIAS=45, SO_GAMMA_INV=46, SO_GAMMA_ACTIVE=47,
+    SO_HUE_MATRIX=48,
 };
 
 enum SceneOption {
@@ -30,7 +32,35 @@ static void hermite(uint64_t *out,unsigned *n,unsigned t,unsigned tmp)
     emit(out,n,MUL(t,t,tmp));
 }
 
-static void shade_fragment(uint64_t *out,unsigned *n)
+#include "ambient_shader.inc"
+
+static void grade_character(uint64_t *out,unsigned *n)
+{
+    enum { RGB=31, TEMP=11, BIAS=35, FLOOR=36 };
+#define G(w) emit(out,n,(w))
+    G(LOAD(TEMP,SO_GRADE_ACTIVE)); G(CMP(2,0,TEMP,255));
+    unsigned skip=*n;
+    G(NOP);
+    for(unsigned c=0;c<3;c++)
+        dot_option(out,n,RGB+c,0,SO_HUE_MATRIX+4*c);
+    G(LOAD(BIAS,SO_COLOR_BIAS));
+    G(LOAD(TEMP,SO_GAMMA_ACTIVE)); G(CMP(5,0,TEMP,255));
+    G(IADD(FLOOR,255,1e-8f));
+    for(unsigned c=0;c<3;c++){
+        G(KFMA(c,RGB+c,SO_CONTRAST,BIAS)); G(MAX(c,c,255));
+        // Apply gamma to positive values. This keeps true black at zero.
+        G(CMP(4,1,c,255));
+        G(MAX(TEMP,c,FLOOR));
+        G(PRED(LOG2(TEMP,TEMP),0)); G(PRED(KMUL(TEMP,TEMP,SO_GAMMA_INV),0));
+        G(PRED(EXP2(TEMP,TEMP),0)); G(PRED(MOV(c,TEMP),1));
+    }
+    // Maxwell branch displacements are in bytes, relative to the next word.
+    unsigned offset=(word_offset(*n)-word_offset(skip)-1)*8;
+    out[word_offset(skip)]=PRED(U64(0xE24000000007000F)|((uint64_t)offset<<20),0);
+#undef G
+}
+
+static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion)
 {
     // The stock fragment put Base Color in R0..R2 and alpha in R3. The
     // classic diffuse grade uses the v5.3 lighting and ramp model.
@@ -39,6 +69,7 @@ static void shade_fragment(uint64_t *out,unsigned *n)
         FRESNEL=16, RIM=17, SATIN=18, HALF=19, LUMA=22, TINT_LUMA=23,
         BAND_POS=24, RAMP_INDEX=25, RAMP_FRACTION=26, RAMP_WEIGHT=27,
         RAMP_COLOR=28, TINTED=31, HUE_LUMA=34, A=35, B=36, SCATTER=37, CORE=38,
+        AO_AMOUNT=52, EDGE=53,
     };
 #define F(w) emit(out,n,(w))
     for(unsigned c=0;c<3;c++){
@@ -113,9 +144,6 @@ static void shade_fragment(uint64_t *out,unsigned *n)
         F(SUB(TEMP,TEMP,c)); F(FMA(c,RAMP_WEIGHT,TEMP,c));
     }
     dot_option(out,n,LUMA,0,SO_LUMA);
-    for(unsigned c=0;c<3;c++){
-        F(SUB(TEMP,c,LUMA)); F(KFMA(c,TEMP,SO_SATURATION,LUMA));
-    }
 
     F(LOAD(TEMP,SO_RIM_BIAS)); F(SAT_KFMA(RIM,FRESNEL,SO_RIM_SCALE,TEMP));
     hermite(out,n,RIM,TEMP);
@@ -144,14 +172,23 @@ static void shade_fragment(uint64_t *out,unsigned *n)
     F(IMUL(SATIN,SATIN,0.78f)); F(IMUL(CORE,CORE,0.22f)); F(ADD(SATIN,SATIN,CORE));
     F(MUL(SATIN,SATIN,BAND)); F(KMUL(SATIN,SATIN,SO_SATIN));
 
+    if(ambient_occlusion) sample_ambient_occlusion(out,n,AO_AMOUNT);
     F(IMUL(LUMA,LUMA,2.5f)); F(SAT(LUMA,LUMA));
     for(unsigned c=0;c<3;c++){
         const float satin_tint[]={1.f,0.93f,0.82f};
         const float scatter_tint[]={1.f,0.45f,0.31f};
-        F(IMUL(A,SATIN,satin_tint[c])); F(KFMA(A,RIM,SO_RIM+c,A));
+        F(IMUL(A,SATIN,satin_tint[c]));
         F(IMUL(TEMP,SCATTER,scatter_tint[c])); F(ADD(A,A,TEMP));
         F(SAT(B,c)); F(IMUL(B,B,-0.82f)); F(IADD(B,B,1.f));
-        F(MUL(B,B,LUMA)); F(FMA(c,A,B,c)); F(MAX(c,c,255));
+        // Preserve a visible rim on dark fabric while tapering near white.
+        F(IMUL(EDGE,B,0.75f)); F(IADD(EDGE,EDGE,0.25f)); F(MUL(EDGE,EDGE,RIM));
+        F(MUL(B,B,LUMA));
+        if(ambient_occlusion){
+            F(IADD(TEMP,255,1.f));
+            F(KFMA(TEMP,AO_AMOUNT,SO_AO_INK+c,TEMP));
+            F(MUL(c,c,TEMP));
+        }
+        F(FMA(c,A,B,c)); F(KFMA(c,EDGE,SO_RIM+c,c)); F(MAX(c,c,255));
     }
 
     // Compress the highlight peak with a continuous knee. Scale all channels
@@ -166,6 +203,9 @@ static void shade_fragment(uint64_t *out,unsigned *n)
     F(MAX(A,A,LEN)); F(RCP(A,A));
     F(MUL(TEMP,TEMP,A)); F(IADD(B,255,1.f)); F(SUB(TEMP,B,TEMP));
     for(unsigned c=0;c<3;c++) F(MUL(c,c,TEMP));
+
+    // Final creative pass, before encoding for the stock scene compositor.
+    grade_character(out,n);
 
     // Undo the observed screen overlays before the game's scene resolve.
     // The final row is duplicated so the interpolation is valid at the edge.

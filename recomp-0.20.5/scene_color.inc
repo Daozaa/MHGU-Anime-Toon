@@ -55,6 +55,7 @@ static void blend_state(uintptr_t command,const uint8_t *values)
 {
     State *s=state_for(command);
     if(s && values[0]==0){
+        copy_bytes(s->blend_mode,values,sizeof(s->blend_mode));
         s->blend_source=values[1];
         s->blend_destination=values[2];
         s->blend_add=values[5]==1 && !values[7];
@@ -75,6 +76,7 @@ static void depth_state(uintptr_t command,const uint8_t *values)
     if(s){
         s->depth_test=values[0]!=0;
         s->stencil=values[3]!=0;
+        copy_bytes(s->depth_mode,values,sizeof(s->depth_mode));
     }
     game_depth_state(command,values);
 }
@@ -204,6 +206,7 @@ static void observe_overlay(const State *s,int first)
 static void arrays(uintptr_t command,int mode,int first,int count)
 {
     State *s=state_for(command);
+    observe_depth_copy(s,count);
     if(s && mode==5 && count==4 && s->color_target && !s->depth_test && s->width && s->height){
         for(unsigned i=0;i<scene_program_count;i++){
             if(scene_programs[i].program!=s->program) continue;
@@ -249,6 +252,7 @@ static const float *scene_parameters(void)
 
 static void present(uintptr_t queue,uintptr_t window,int texture)
 {
+    ao_frame++;
     static bool logged,logged_overlay;
     unsigned next=(scene_slot+1)%32;
     float *p=scene_buffers[next];
