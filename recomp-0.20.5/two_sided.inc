@@ -10,7 +10,7 @@ typedef struct {
 
 static ToonGeometry toon_geometry[2][128];
 static unsigned geometry_count[2], geometry_frame, geometry_scene;
-static bool preserve_hunter_sides;
+static bool preserve_equipment_sides;
 static unsigned active_scene(void);
 
 static void detect_render_fix(void)
@@ -20,7 +20,7 @@ static void detect_render_fix(void)
     unsigned file=igImFileOpen("app:/nativeNX/plugins/character_render_fix.nro","rb");
     if(file){
         igImFileClose(file);
-        preserve_hunter_sides=true;
+        preserve_equipment_sides=true;
     }
 }
 
@@ -55,8 +55,8 @@ static bool is_toon_geometry(const State *s,bool shaded,const DrawGeometry *draw
     if(!draw->indices || !draw->vertices) return false;
     if(shaded){
         unsigned slot=s->atlas_slot[0];
-        // Match the hunter-only scope of Character Render Fix's culling fix.
-        if(!(player_texture[slot]&PLAYER_ALBEDO) || s->color_mask!=15) return false;
+        // Carry the patch across the temporary Toon program substitution.
+        if(!(player_texture[slot]&TWO_SIDED_OWNERS) || s->color_mask!=15) return false;
         unsigned *used=&geometry_count[geometry_frame];
         if(*used<sizeof(toon_geometry[0])/sizeof(toon_geometry[0][0]))
             toon_geometry[geometry_frame][(*used)++]=(ToonGeometry){*draw,slot};
@@ -68,7 +68,8 @@ static bool is_toon_geometry(const State *s,bool shaded,const DrawGeometry *draw
     if(!geometry_count[previous] || geometry_scene!=active_scene()) return false;
     for(unsigned i=0;i<geometry_count[previous];i++){
         const ToonGeometry *entry=&toon_geometry[previous][i];
-        if((player_texture[entry->albedo_slot]&PLAYER_ALBEDO) && same_draw(&entry->draw,draw))
+        if((player_texture[entry->albedo_slot]&TWO_SIDED_OWNERS&
+            __atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE)) && same_draw(&entry->draw,draw))
             return true;
     }
     return false;
@@ -77,8 +78,8 @@ static bool is_toon_geometry(const State *s,bool shaded,const DrawGeometry *draw
 static bool bind_two_sided(const State *s,bool shaded,const DrawGeometry *draw)
 {
     enum { CULL_BACK=2 };
-    if(!preserve_hunter_sides || !s || !s->depth_test ||
-       !(__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE)&PLAYER_ALBEDO) ||
+    if(!preserve_equipment_sides || !s || !s->depth_test ||
+       !(__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE)&TWO_SIDED_OWNERS) ||
        !is_toon_geometry(s,shaded,draw) || !s->polygon_bound || s->polygon[0]!=CULL_BACK)
         return false;
 
@@ -88,7 +89,7 @@ static bool bind_two_sided(const State *s,bool shaded,const DrawGeometry *draw)
     unsigned pass=shaded?1:s->colors?2:4;
     if(!(logged&pass)){
         logged|=pass;
-        forge_log_trace("[Anime Toon] Preserved two-sided hunter geometry in the %s pass",
+        forge_log_trace("[Anime Toon] Preserved two-sided equipment geometry in the %s pass",
                         shaded?"color":s->colors?"screen shadow":"depth");
     }
     return true;

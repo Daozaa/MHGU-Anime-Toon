@@ -48,18 +48,18 @@ static uint64_t ambient_depth_handle(const State *s,const float *options,FlatVar
     return kind==SAVE_PREVIEW_FLAT?(s->texture_handle[0]&~(uint64_t)TEXTURE_MASK)|native[-3]:0;
 }
 
-static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant kind)
+static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant kind,unsigned owner)
 {
     float *uniforms=ao_uniforms[ao_frame%128];
     uniforms[0]=1.f/s->width;
     uniforms[1]=1.f/s->height;
     game_uniform(s->command,1,AO_BIND,(uintptr_t)uniforms,sizeof(ao_uniforms[0]));
     game_texture(s->command,1,1,handle);
-    static bool logged_preview;
+    static unsigned logged_preview;
     static unsigned logged_scene;
-    if(kind==SAVE_PREVIEW_FLAT && !logged_preview){
-        logged_preview=true;
-        forge_log_trace("[Anime Toon] Applied colored ambient occlusion to save selection hunter");
+    if(kind==SAVE_PREVIEW_FLAT && (owner&~logged_preview)){
+        logged_preview|=owner;
+        forge_log_trace("[Anime Toon] Applied colored ambient occlusion to save selection %s",owner_name(owner));
     }else if(kind==WORLD_FLAT && logged_scene!=ao_depth.scene){
         logged_scene=ao_depth.scene;
         forge_log_trace("[Anime Toon] Applied colored ambient occlusion from camera depth");

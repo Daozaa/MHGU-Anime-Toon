@@ -30,11 +30,41 @@
     X(contrast, "Contrast", "对比度", 105, 0, 200) \
     X(gamma, "Gamma", "伽马", 95, 25, 250) \
     X(brightness, "Brightness", "亮度", -5, -100, 100) \
-    X(rim_hardness, "RimHardness", "边缘光硬度", 75, 0, 100)
+    X(rim_hardness, "RimHardness", "边缘光硬度", 75, 0, 100) \
+    X(weapon_enabled, "WeaponEnabled", "武器", 1, 0, 1)
 #define TOON_ENUM(id, key, label, value, lo, hi) TOON_##id,
 enum { TOON_CONTROLS(TOON_ENUM) TOON_COUNT };
 #define TOON_DEFAULT(id, key, label, value, lo, hi) value,
 static const int32_t toon_defaults[TOON_COUNT] = {TOON_CONTROLS(TOON_DEFAULT)};
+static const int32_t realistic_preset[TOON_COUNT] = {
+    [TOON_cutoff] = 45,
+    [TOON_width] = 88,
+    [TOON_light] = 113,
+    [TOON_dark] = 60,
+    [TOON_ramp] = 0,
+    [TOON_yaw] = -56,
+    [TOON_pitch] = 44,
+    [TOON_warm] = 100,
+    [TOON_rim] = 64,
+    [TOON_rim_width] = 39,
+    [TOON_rim_warm] = 50,
+    [TOON_satin] = 100,
+    [TOON_satin_width] = 65,
+    [TOON_bounce] = 73,
+    [TOON_saturation] = 90,
+    [TOON_palette] = 2,
+    [TOON_scatter] = 100,
+    [TOON_ao] = 65,
+    [TOON_ao_radius] = 7,
+    [TOON_ao_red] = 80,
+    [TOON_ao_green] = 53,
+    [TOON_ao_blue] = 53,
+    [TOON_hue] = 0,
+    [TOON_contrast] = 117,
+    [TOON_gamma] = 100,
+    [TOON_brightness] = -3,
+    [TOON_rim_hardness] = 0,
+};
 #define TOON_PANEL_ID 0x324E4F54u
 // One Forge writer and one renderer reader. A settings change is published with an even sequence.
 typedef struct {

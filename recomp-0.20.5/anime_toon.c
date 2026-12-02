@@ -53,7 +53,7 @@ enum {
     MRL_STRAIGHT_ALPHA_BLEND=0x23BAF188,
     MRL_TEXTURE=0x241F5DEB, MRL_ALBEDO=0xCD06F371, MRL_TRANSPARENCY=0x171DD572,
     ALPHA_FROM_ALBEDO=0x8E54A573, PLAYER_ALBEDO=1, PLAYER_CUTOUT=2,
-    PLAYER_FLAT_BLEND=4, PALICO_ALBEDO=8,
+    PLAYER_FLAT_BLEND=4, PALICO_ALBEDO=8, WEAPON_ALBEDO=16, TWO_SIDED_OWNERS=PLAYER_ALBEDO|WEAPON_ALBEDO,
     PROGRAMS=40, CONTROL_BYTES=0x740, VS_BYTES=0x4000, FS_BYTES=0x2000,
     NORMAL_INPUT=15, OPTIONS_CBUF=10, OPTIONS_BIND=7,
     SCENE_CBUF=11, SCENE_BIND=8, AO_CBUF=12, AO_BIND=9,
@@ -87,7 +87,7 @@ static float custom_ramp[3][3];
 static unsigned has_custom_ramp;
 static const char settings_path[]="app:/nativeNX/anime_toon/settings.bin";
 enum { TON6=0x364E4F54, TON7=0x374E4F54, TON8=0x384E4F54,
-       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41 };
+       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41 };
 static unsigned dirty_frames;
 static int save_status;
 
@@ -588,7 +588,7 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     const Program *replacement=0;
     for(unsigned i=0;i<program_count[WORLD_FLAT];i++)
         if(programs[WORLD_FLAT][i].original==s->program){replacement=&programs[WORLD_FLAT][i]; break;}
-    if(!replacement && (owner&PLAYER_ALBEDO) && !active_scene()){
+    if(!replacement && (owner&TWO_SIDED_OWNERS) && !active_scene()){
         kind=SAVE_PREVIEW_FLAT;
         for(unsigned i=0;i<program_count[kind];i++)
             if(programs[kind][i].original==s->program){replacement=&programs[kind][i]; break;}
@@ -615,7 +615,7 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     attrs[NORMAL_INPUT]=normal;
     game_attrib(s->command,16,attrs);
     *ambient_occlusion=depth_handle!=0;
-    if(depth_handle) bind_ambient_occlusion(s,depth_handle,kind);
+    if(depth_handle) bind_ambient_occlusion(s,depth_handle,kind,owner);
     game_bind_program(s->command,*ambient_occlusion?replacement->ao_program:replacement->program,3);
     game_uniform(s->command,1,OPTIONS_BIND,(uintptr_t)options,sizeof(parameters[0]));
     // The save preview renders onto the finished menu image, after scene compositing.
@@ -624,8 +624,8 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     static unsigned logged_owners[FLAT_VARIANTS];
     if(owner&~logged_owners[kind]){
         logged_owners[kind]|=owner;
-        forge_log_trace("[Anime Toon] Applied camera light to %s (%d indices)",
-                        kind==SAVE_PREVIEW_FLAT?"save selection hunter":owner&PLAYER_ALBEDO?"hunter":"Palico",draw->count);
+        forge_log_trace("[Anime Toon] Applied camera light to %s%s (%d indices)",
+                        kind==SAVE_PREVIEW_FLAT?"save selection ":"",owner_name(owner),draw->count);
     }
     static bool logged_scene;
     if(scene[SC_ACTIVE] && !logged_scene){
@@ -674,7 +674,7 @@ static unsigned bind_translucent_grade(const State *s)
         enum { CULL_BACK=2, BLEND_ONE=2, BLEND_SRC_ALPHA=5, BLEND_INV_SRC_ALPHA=6 };
         // When Render Fix is the inner hook, it sees the replacement shader.
         // Carry its world flat-blend policy across the temporary substitution.
-        if(preserve_hunter_sides && layout!=PREVIEW_BLEND_LAYOUT && (material&PLAYER_ALBEDO) &&
+        if(preserve_equipment_sides && layout!=PREVIEW_BLEND_LAYOUT && (material&TWO_SIDED_OWNERS) &&
            s->blend_add && s->blend_source==BLEND_SRC_ALPHA &&
            (s->blend_destination==BLEND_ONE || s->blend_destination==BLEND_INV_SRC_ALPHA)){
             if(s->polygon_bound && s->polygon[0]==CULL_BACK){
@@ -827,7 +827,8 @@ static void publish_settings(void)
     }
     __atomic_store_n(&parameter_slot,next,__ATOMIC_RELEASE);
     unsigned owners=(settings[TOON_hunter_enabled]?PLAYER_ALBEDO:0) |
-                    (settings[TOON_palico_enabled]?PALICO_ALBEDO:0);
+                    (settings[TOON_palico_enabled]?PALICO_ALBEDO:0) |
+                    (settings[TOON_weapon_enabled]?WEAPON_ALBEDO:0);
     __atomic_store_n(&enabled_owners,owners,__ATOMIC_RELEASE);
 }
 
@@ -841,12 +842,13 @@ enum {
     TON7_SIZE=offsetof(SettingsFile, values)+TOON_palico_enabled*sizeof(int32_t),
     TON8_SIZE=offsetof(SettingsFile, values)+TOON_ao*sizeof(int32_t),
     AOC1_SIZE=offsetof(SettingsFile, values)+TOON_hue*sizeof(int32_t),
+    AOC3_SIZE=offsetof(SettingsFile, values)+TOON_weapon_enabled*sizeof(int32_t),
     AOC2_SIZE=offsetof(SettingsFile, values)+TOON_rim_hardness*sizeof(int32_t),
 };
 
 static bool valid_settings_size(uint64_t size)
 {
-    return size==sizeof(SettingsFile) || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
+    return size==sizeof(SettingsFile) || size==AOC3_SIZE || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
            size==TON7_SIZE || size==TON6_SIZE;
 }
 
@@ -859,7 +861,8 @@ static void read_settings(void)
     if(valid_settings_size(size) && igImFileRead(&file,size,1,handle)==1){
         // 6.2's last field was a style choice. Defaults apply to the new effect.
         unsigned fields=0;
-        if(file.magic==AOC3 && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOC4 && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOC3 && size==AOC3_SIZE) fields=TOON_weapon_enabled;
         if(file.magic==AOC2 && size==AOC2_SIZE) fields=TOON_rim_hardness;
         if(file.magic==AOC1 && size==AOC1_SIZE) fields=TOON_hue;
         if(file.magic==TON8 && size==TON8_SIZE) fields=TOON_ao;
@@ -907,7 +910,7 @@ static void save_settings(void)
     unsigned handle=igImFileOpen(settings_path,"rb+");
     save_status=-1;
     if(!handle) return;
-    SettingsFile file={.magic=AOC3};
+    SettingsFile file={.magic=AOC4};
     uint64_t size=igImFileGetSize(handle);
     bool correct=valid_settings_size(size);
     for(unsigned i=0;i<TOON_COUNT;i++) file.values[i]=settings[i];
@@ -948,7 +951,7 @@ static void install(void)
 #undef INSTALL
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v7.2)");
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v7.4)");
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -988,11 +991,20 @@ void forge_onImGuiRender(void)
     bool changed=igCheckbox(controls[TOON_hunter_enabled].label,&hunter);
     igSameLine(0,10);
     changed|=igCheckbox(controls[TOON_palico_enabled].label,&palico);
+    igSameLine(0,10);
+    bool weapon=settings[TOON_weapon_enabled]!=0;
+    changed|=igCheckbox(controls[TOON_weapon_enabled].label,&weapon);
+    settings[TOON_weapon_enabled]=weapon;
     settings[TOON_hunter_enabled]=hunter;
     settings[TOON_palico_enabled]=palico;
-    igSameLine(0,14);
-    if(igButton("恢复全部默认",(struct ImVec2){0,0})){
-        for(unsigned i=0;i<TOON_COUNT;i++) settings[i]=toon_defaults[i];
+    const int32_t *preset=0;
+    if(igButton("卡通",(struct ImVec2){0,0})) preset=toon_defaults;
+    igSameLine(0,10);
+    if(igButton("写实",(struct ImVec2){0,0})) preset=realistic_preset;
+    if(preset){
+        for(unsigned i=0;i<TOON_COUNT;i++)
+            if(i!=TOON_hunter_enabled && i!=TOON_palico_enabled && i!=TOON_weapon_enabled)
+                settings[i]=preset[i];
         changed=true;
     }
     if(igCollapsingHeader_TreeNodeFlags("整体调色##AnimeToon",DEFAULT_OPEN)){
