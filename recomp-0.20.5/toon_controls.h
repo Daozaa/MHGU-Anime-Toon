@@ -46,7 +46,9 @@
     X(silhouette_opacity, "OccludedOpacity", "不透明度##OccludedContour", 100, 0, 100) \
     X(silhouette_red, "OccludedRed", "红", 128, 0, 255) \
     X(silhouette_green, "OccludedGreen", "绿", 240, 0, 255) \
-    X(silhouette_blue, "OccludedBlue", "蓝", 255, 0, 255)
+    X(silhouette_blue, "OccludedBlue", "蓝", 255, 0, 255) \
+    X(normal_strength, "NormalStrength", "法线强度", 100, 0, 200) \
+    X(normal_debug, "NormalDebug", "预览变换后的法线", 0, 0, 1)
 #define TOON_ENUM(id, key, label, value, lo, hi) TOON_##id,
 enum { TOON_CONTROLS(TOON_ENUM) TOON_COUNT };
 #define TOON_DEFAULT(id, key, label, value, lo, hi) value,

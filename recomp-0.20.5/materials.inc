@@ -52,6 +52,23 @@ static bool hunter_face_or_hair(const char *path)
            path_prefix(path,"player\\mod\\f\\hair") || path_prefix(path,"player\\mod\\m\\hair");
 }
 
+static bool scenery_enemy(unsigned species)
+{
+    return species>=100 && species<=106; // ems100–106 are map rocks.
+}
+
+static unsigned monster_texture_owner(const char *path)
+{
+    if(!path_prefix(path,"enemy\\em")) return 0;
+    if(path[8]!='s') return MASK_MONSTER_OWNER;
+    unsigned species=0;
+    for(unsigned i=9;i<12;i++){
+        if(path[i]<'0' || path[i]>'9') return 0;
+        species=species*10u+(unsigned)(path[i]-'0');
+    }
+    return scenery_enemy(species)?0:MASK_SMALL_MONSTER_OWNER;
+}
+
 static void register_player_materials(const uint32_t *mrl)
 {
     if (!mrl || mrl[0] != 0x004C524D || mrl[1] != 0x22 || mrl[4] != 0xB2D34C60 ||
@@ -82,16 +99,18 @@ static void register_player_materials(const uint32_t *mrl)
             const uint32_t *slot = (const uint32_t *)(textures + (reference - 1) * 76);
             const char *path = (const char *)(slot + 3);
             unsigned owner = owner_texture_path(path);
-            bool monster=path_prefix(path,"enemy\\em");
+            unsigned monster=monster_texture_owner(path);
             bool hunter=owner==PLAYER_ALBEDO || (!owner && hunter_face_or_hair(path));
             if (slot[0] != MRL_TEXTURE || (!owner && !monster && !hunter) || !slot[1])
                 continue;
             const uint32_t *texture = (const uint32_t *)(uintptr_t)slot[1];
             const uint32_t *native = (const uint32_t *)(uintptr_t)texture[52];
             if (native && native[13] > 0 && native[13] < REGISTER_SLOTS) {
-                if(monster) mask_owner[native[13]]=MASK_MONSTER_OWNER;
+                if(monster) mask_owner[native[13]]=monster;
                 else if(owner || hunter) mask_owner[native[13]]=owner?owner:PLAYER_ALBEDO;
                 if(!owner || material[0]!=MATERIAL_CONSTANT) continue;
+                if(owner==PLAYER_ALBEDO && !(flags&PLAYER_FLAT_BLEND))
+                    register_normal_model(native[13],path,textures,mrl[3]);
                 unsigned tags = owner | (owner & TWO_SIDED_OWNERS ? flags : flags&PLAYER_FLAT_BLEND);
                 player_texture[native[13]] |= tags;
                 unsigned new_tags = tags & ~logged_material;

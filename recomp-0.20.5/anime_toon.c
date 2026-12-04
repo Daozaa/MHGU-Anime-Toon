@@ -55,7 +55,7 @@ enum {
     ALPHA_FROM_ALBEDO=0x8E54A573, PLAYER_ALBEDO=1, PLAYER_CUTOUT=2,
     PLAYER_FLAT_BLEND=4, PALICO_ALBEDO=8, WEAPON_ALBEDO=16, TWO_SIDED_OWNERS=PLAYER_ALBEDO|WEAPON_ALBEDO,
     PROGRAMS=40, CONTROL_BYTES=0x740, VS_BYTES=0x4000, FS_BYTES=0x2000,
-    NORMAL_INPUT=15, OPTIONS_CBUF=10, OPTIONS_BIND=7,
+    TANGENT_INPUT=13, NORMAL_INPUT=15, OPTIONS_CBUF=10, OPTIONS_BIND=7,
     SCENE_CBUF=11, SCENE_BIND=8, AO_CBUF=12, AO_BIND=9,
     OPTION_WORDS=256, RAMP_SAMPLES=33, RAMP_WORD=64, SCENE_WORDS=192,
 };
@@ -81,7 +81,10 @@ static volatile uint8_t player_texture[REGISTER_SLOTS];
 static unsigned logged_material;
 static int32_t settings[TOON_COUNT];
 static unsigned ready, enabled_owners, outline_owners, silhouette_owners;
-enum { MASK_MONSTER_OWNER=32, MODEL_OWNERS=PLAYER_ALBEDO|PALICO_ALBEDO|WEAPON_ALBEDO };
+enum {
+    MASK_MONSTER_OWNER=32, MASK_SMALL_MONSTER_OWNER=64,
+    MODEL_OWNERS=PLAYER_ALBEDO|PALICO_ALBEDO|WEAPON_ALBEDO
+};
 static uint8_t mask_owner[REGISTER_SLOTS];
 static float parameters[128][OPTION_WORDS] __attribute__((aligned(256)));
 static unsigned parameter_slot;
@@ -89,10 +92,11 @@ static float custom_ramp[3][3];
 static unsigned has_custom_ramp;
 static const char settings_path[]="app:/nativeNX/anime_toon/settings.bin";
 enum { TON6=0x364E4F54, TON7=0x374E4F54, TON8=0x384E4F54,
-       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41, AOC5=0x35434F41, AOC6=0x36434F41, AOC7=0x37434F41, AOC8=0x38434F41 };
+       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41, AOC5=0x35434F41, AOC6=0x36434F41, AOC7=0x37434F41, AOC8=0x38434F41, AOC9=0x39434F41 };
 static unsigned dirty_frames;
 static int save_status;
 
+static void register_normal_model(unsigned,const char *,const uint8_t *,unsigned);
 #include "materials.inc"
 
 typedef struct { uint64_t gpu; unsigned size; } UniformRange;
@@ -188,12 +192,18 @@ static uint64_t hash_code(const void *data, unsigned size)
 typedef enum { WORLD_FLAT, SAVE_PREVIEW_FLAT, FLAT_VARIANTS } FlatVariant;
 
 typedef struct {
-    uintptr_t original, program, ao_program;
+    uintptr_t original, program, ao_program, mapped_program[2];
     uint8_t object[192] __attribute__((aligned(16)));
     uint8_t ao_object[192] __attribute__((aligned(16)));
     uint64_t vs[VS_BYTES/8] __attribute__((aligned(256)));
     uint32_t vs_ctl[CONTROL_BYTES/4];
 } Program;
+typedef struct {
+    uint8_t object[2][192] __attribute__((aligned(16)));
+    uint64_t vs[VS_BYTES/8] __attribute__((aligned(256)));
+    uint32_t control[CONTROL_BYTES/4];
+} MappedVertex;
+static MappedVertex mapped_vertices[FLAT_VARIANTS][PROGRAMS];
 static Program programs[FLAT_VARIANTS][PROGRAMS];
 static unsigned program_count[FLAT_VARIANTS];
 typedef struct {
@@ -201,6 +211,7 @@ typedef struct {
     uint32_t control[CONTROL_BYTES/4];
 } Fragment;
 static Fragment fragments[FLAT_VARIANTS], ao_fragments[FLAT_VARIANTS];
+static Fragment normal_fragments[FLAT_VARIANTS][2];
 enum { PREVIEW_BLEND_LAYOUT=2 };
 static const struct { uint64_t signature; unsigned size, atlas; } blend_layouts[]={
     {U64(0x6D4C3C10BCCEDEF4), 512, 0},
@@ -301,7 +312,7 @@ static void offset_view_sample(uint64_t *out,unsigned *n,const uint64_t *code,
     }
 }
 
-static int create_vertex(Program *out, const uint32_t *shader, unsigned size)
+static int create_vertex(uint64_t *out, uint32_t *control,const uint32_t *shader, unsigned size,bool mapped)
 {
     const uint64_t *code=(const void *)(uintptr_t)shader[22];
     const uint32_t *ctl=(const void *)(uintptr_t)shader[24];
@@ -313,7 +324,7 @@ static int create_vertex(Program *out, const uint32_t *shader, unsigned size)
         unsigned op=w>>52, a=(w>>20)&1023;
         // Replay only linear stock vertex programs with scalar position inputs.
         if ((op>=0xE20 && op<=0xE3F) || (op==0xF0F && ((w>>48)&15)==8)) return 0;
-        if ((op==0xEFD || op==0xEFF) && a>=0x160 && a<0x180) return 0;
+        if ((op==0xEFD || op==0xEFF) && a>=(mapped?0x150u:0x160u) && a<0x180) return 0;
         if (op==0xEFD && a>=0x80 && a<=0x88) {
             if (((w>>47)&3) || ((w>>16)&15)!=7) return 0;
             loads|=1u<<((a-0x80)/4);
@@ -324,10 +335,10 @@ static int create_vertex(Program *out, const uint32_t *shader, unsigned size)
         }
     }
     if (loads!=7 || stores!=15 || word_offset(last)*8>=end || !last) return 0;
-    if(word_offset(3*last+90)*8+256>VS_BYTES) return 0;
-    copy_bytes(out->vs,code,128);
+    if(word_offset((mapped?4:3)*last+(mapped?126:90))*8+256>VS_BYTES) return 0;
+    copy_bytes(out,code,128);
     // R200+ are outside the validated stock programs' register footprint.
-#define V(w) emit(out->vs,&n,(w))
+#define V(w) emit(out,&n,(w))
     for (unsigned i=0;i<last;i++) {
         uint64_t w=code[word_offset(i)];
         unsigned op=w>>52, a=(w>>20)&1023;
@@ -338,31 +349,40 @@ static int create_vertex(Program *out, const uint32_t *shader, unsigned size)
     // v5 uses the cross product of two skinned tangent samples. This is the
     // inverse-transpose normal transform even when bone scales are unequal.
     for(unsigned i=0;i<3;i++) V(ALD(204+i,0x170+4*i));
-    dot3(out->vs,&n,207,204,204);
+    dot3(out,&n,207,204,204);
     V(IADD(208,255,1e-12f)); V(MAX(209,207,208)); V(RSQ(209,209));
     for(unsigned i=0;i<3;i++) V(MUL(204+i,204+i,209));
     V(ABS(209,206)); V(IADD(210,255,0.9f)); V(CMP(4,0,209,210));
     V(NEG(211,205)); V(MOV(212,204)); V(MOV(213,255));
     V(PRED(MOV(211,206),0)); V(PRED(MOV(212,255),0)); V(PRED(NEG(213,204),0));
-    dot3(out->vs,&n,209,211,211);
+    dot3(out,&n,209,211,211);
     V(MAX(209,209,208)); V(RSQ(209,209));
     for(unsigned i=0;i<3;i++) V(MUL(211+i,211+i,209));
-    cross3(out->vs,&n,214,204,211);
+    cross3(out,&n,214,204,211);
     for(unsigned i=211;i<=216;i++) V(IMUL(i,i,0.03125f));
-    offset_view_sample(out->vs,&n,code,last,211,217);
-    offset_view_sample(out->vs,&n,code,last,214,220);
+    offset_view_sample(out,&n,code,last,211,217);
+    offset_view_sample(out,&n,code,last,214,220);
+    if(mapped){
+        for(unsigned i=0;i<3;i++){
+            V(ALD(235+i,0x150+4*i)); V(IMUL(235+i,235+i,0.03125f));
+        }
+        offset_view_sample(out,&n,code,last,235,238);
+        V(ALD(241,0x15C)); V(AST(241,0x15C));
+    }
 
     // Remove the camera's focal stretch, as in v5's animeView().
     for(unsigned c=0;c<2;c++){
         for(unsigned i=0;i<3;i++) V(CB(U64(0x4C98000000070000),230+i,0,4,4*i+c));
-        dot3(out->vs,&n,233,230,230);
+        dot3(out,&n,233,230,230);
         V(MAX(233,233,208)); V(RSQ(233,233));
         V(MUL(217+c,217+c,233)); V(MUL(220+c,220+c,233));
+        if(mapped) {V(MUL(238+c,238+c,233)); V(AST(238+c,0x150+4*c));}
         V(MUL(234,200+c,233)); V(AST(234,0x160+4*c));
     }
     V(AST(203,0x168));
-    cross3(out->vs,&n,224,217,220);
-    dot3(out->vs,&n,233,224,224);
+    if(mapped) V(AST(240,0x158));
+    cross3(out,&n,224,217,220);
+    dot3(out,&n,233,224,224);
     V(IADD(234,255,1e-16f)); V(CMP(1,0,233,234));
     V(MAX(233,233,234)); V(RSQ(233,233));
     V(IADD(234,255,0.55f)); V(CMP(1,1,207,234));
@@ -373,7 +393,7 @@ static int create_vertex(Program *out, const uint32_t *shader, unsigned size)
         V(AST(224+i,0x170+4*i));
     }
 #undef V
-    return finish_shader(out->vs,out->vs_ctl,VS_BYTES,n,code,ctl,size);
+    return finish_shader(out,control,VS_BYTES,n,code,ctl,size);
 }
 
 #include "legacy_lighting.inc"
@@ -383,8 +403,9 @@ static void composite_silhouette(const State *,int,int,int);
 static void update_silhouette_frame(void);
 #include "scene_color.inc"
 #include "silhouette.inc"
+#include "normal_maps.inc"
 
-typedef enum { TOON_LIGHT, TOON_LIGHT_AO, GRADE_ONLY } FragmentEffect;
+typedef enum { TOON_LIGHT, TOON_LIGHT_AO, GRADE_ONLY, TOON_NORMAL, TOON_NORMAL_AO } FragmentEffect;
 
 static int create_fragment(Fragment *fragment,const uint32_t *shader,unsigned size,FragmentEffect effect)
 {
@@ -392,15 +413,25 @@ static int create_fragment(Fragment *fragment,const uint32_t *shader,unsigned si
     const uint64_t *orig=(const void *)(uintptr_t)shader[22];
     const uint32_t *ctl=(const void *)(uintptr_t)shader[24];
     unsigned cutoff=ctl[0x700/4], n=0;
+    if(cutoff<=word_offset(0)*8 || cutoff>size || cutoff>FS_BYTES/2) return 0;
+    bool normal=effect==TOON_NORMAL || effect==TOON_NORMAL_AO;
+    bool sampled=false;
     copy_bytes(out,orig,128);
-    while (word_offset(n)*8<cutoff) {
-        uint64_t w=orig[word_offset(n)];
+    unsigned i=0;
+    while (word_offset(i)*8<cutoff) {
+        uint64_t w=orig[word_offset(i++)];
         if (w==EXIT) break;
+        if(normal && (w&U64(0xF600000000000000))==U64(0xD000000000000000) &&
+           ((w>>36)&8191)==8 && ((w>>53)&15)==1){
+            emit(out,&n,MOV(74,(unsigned)(w>>8)&255));
+            emit(out,&n,MOV(75,(unsigned)(w>>20)&255));
+            sampled=true;
+        }
         emit(out,&n,w);
     }
-    if (word_offset(n)*8>=cutoff) return 0;
+    if(orig[word_offset(i-1)]!=EXIT || (normal && !sampled)) return 0;
     if(effect==GRADE_ONLY) grade_character(out,&n);
-    else shade_fragment(out,&n,effect==TOON_LIGHT_AO);
+    else shade_fragment(out,&n,effect==TOON_LIGHT_AO || effect==TOON_NORMAL_AO,normal);
     return finish_shader(out,fragment->control,FS_BYTES,n,orig,ctl,size);
 }
 
@@ -439,7 +470,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
     if(!count || count>16384 || package[35]<44+(4106+count*18)*4) return;
     const uint32_t *pair=(const uint32_t *)(uintptr_t)package[36]+4106;
     mask_shader_pairs=pair; mask_shader_pair_count=count;
-    unsigned candidates=0, rejected=0, ambient_programs[FLAT_VARIANTS]={0};
+    unsigned candidates=0, rejected=0, ambient_programs[FLAT_VARIANTS]={0}, mapped_count[FLAT_VARIANTS]={0};
     for(unsigned i=0;i<count;i++,pair+=18){
         const uint32_t *vertex=(const void *)(uintptr_t)pair[8];
         const uint32_t *fragment=(const void *)(uintptr_t)pair[9];
@@ -460,7 +491,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
         if(used==PROGRAMS) continue;
         int vs_size=shader_bytes(vertex);
         Program *entry=&programs[kind][used];
-        if(!vs_size || !create_vertex(entry,vertex,(unsigned)vs_size)) {rejected++;continue;}
+        if(!vs_size || !create_vertex(entry->vs,entry->vs_ctl,vertex,(unsigned)vs_size,false)) {rejected++;continue;}
         Fragment *replacement=&fragments[kind];
         if(!replacement->control[0x700/4] && !create_fragment(replacement,fragment,(unsigned)size,TOON_LIGHT)) continue;
         uint64_t stages[4]={(uintptr_t)entry->vs,(uintptr_t)entry->vs_ctl,
@@ -479,12 +510,30 @@ static void prepare_programs(InitProgram init,SetShaders set)
                     ambient_programs[kind]++;
                 }
             }
+            MappedVertex *mapped=&mapped_vertices[kind][used];
+            if(!create_vertex(mapped->vs,mapped->control,vertex,(unsigned)vs_size,true)) continue;
+            stages[0]=(uintptr_t)mapped->vs;
+            stages[1]=(uintptr_t)mapped->control;
+            for(unsigned ao=0;ao<2;ao++){
+                Fragment *fs=&normal_fragments[kind][ao];
+                if(!fs->control[0x700/4] &&
+                   !create_fragment(fs,fragment,(unsigned)size,ao?TOON_NORMAL_AO:TOON_NORMAL)) continue;
+                stages[2]=(uintptr_t)fs->code;
+                stages[3]=(uintptr_t)fs->control;
+                uintptr_t object=(uintptr_t)mapped->object[ao];
+                if(init(object,graphics[36]) && set(object,2,stages)){
+                    entry->mapped_program[ao]=object;
+                    if(!ao) mapped_count[kind]++;
+                }
+            }
         }
     }
     forge_log_trace("[Anime Toon] Prepared %u world and %u save-preview shaders, %u scene passes (%u unmatched of %u flat layouts)",
                     program_count[WORLD_FLAT],program_count[SAVE_PREVIEW_FLAT],scene_program_count,rejected,candidates);
     forge_log_trace("[Anime Toon] Prepared %u world AO, %u save-preview AO and %u translucent grade shaders",
                     ambient_programs[WORLD_FLAT],ambient_programs[SAVE_PREVIEW_FLAT],blend_program_count);
+    forge_log_trace("[Anime Toon] Prepared %u world and %u preview normal-map shaders",
+                    mapped_count[WORLD_FLAT],mapped_count[SAVE_PREVIEW_FLAT]);
 }
 
 static void begin(uintptr_t command)
@@ -542,11 +591,15 @@ static void bind_texture(uintptr_t command,int stage,int index,uint64_t handle)
 static void reg_texture(uintptr_t pool,unsigned index,uintptr_t tex,uintptr_t view)
 {
     if(index<REGISTER_SLOTS) {player_texture[index]=0;mask_owner[index]=0;}
+    if(!normal_game_pool && (uintptr_t)__builtin_return_address(0)==main_text+TEXTURE_REGISTER_RETURN)
+        normal_game_pool=pool;
+    clear_normal_model(index);
     game_register_texture(pool,index,tex,view);
 }
 static void reg_image(uintptr_t pool,unsigned index,uintptr_t tex,uintptr_t view)
 {
     if(index<REGISTER_SLOTS) {player_texture[index]=0;mask_owner[index]=0;}
+    clear_normal_model(index);
     game_register_image(pool,index,tex,view);
 }
 
@@ -585,7 +638,7 @@ static void draw_elements(uintptr_t command,const DrawGeometry *draw,bool with_b
         game_elements(command,draw->mode,draw->type,draw->count,draw->indices);
 }
 
-static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,bool *ambient_occlusion)
+static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,bool *ambient_occlusion,bool *mapped)
 {
     if(!s || draw->count<12 || s->colors!=1 || !s->depth ||
        s->stages!=3 || !s->attrib_count || s->attrib_count>16 || (s->attrib[NORMAL_INPUT]&255)) return FLAT_VARIANTS;
@@ -607,6 +660,10 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     unsigned slot_index=__atomic_load_n(&parameter_slot,__ATOMIC_ACQUIRE);
     const float *options=parameters[slot_index];
     uint64_t depth_handle=replacement->ao_program?ambient_depth_handle(s,options,kind):0;
+    uint32_t tangent=packed_tangent(s,normal);
+    uintptr_t mapped_shader=replacement->mapped_program[depth_handle!=0];
+    unsigned map_id=tangent && mapped_shader && !s->blend && (owner&PLAYER_ALBEDO) && options[SO_NORMAL_STRENGTH]>0.f
+        ?mapped_texture(s,slot):0;
     if(depth_handle && kind==SAVE_PREVIEW_FLAT){
         // Populate the preview's own depth before sampling it. The original
         // draw preserves UVs, alpha rejection and culling on this pass.
@@ -622,10 +679,20 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     uint32_t attrs[16];
     for(unsigned i=0;i<16;i++) attrs[i]=s->attrib[i];
     attrs[NORMAL_INPUT]=normal;
+    if(map_id) attrs[TANGENT_INPUT]=tangent;
     game_attrib(s->command,16,attrs);
     *ambient_occlusion=depth_handle!=0;
     if(depth_handle) bind_ambient_occlusion(s,depth_handle,kind,owner,options);
-    game_bind_program(s->command,*ambient_occlusion?replacement->ao_program:replacement->program,3);
+    *mapped=map_id!=0;
+    if(map_id){
+        game_texture(s->command,1,NORMAL_TEXTURE,(s->texture_handle[0]&~(uint64_t)TEXTURE_ID_MASK)|map_id);
+        static unsigned logged;
+        if(!(logged&(1u<<kind))){
+            logged|=1u<<kind;
+            forge_log_trace("[Anime Toon] Applied normal map to %s hunter",kind==SAVE_PREVIEW_FLAT?"save-preview":"world");
+        }
+    }
+    game_bind_program(s->command,map_id?mapped_shader:depth_handle?replacement->ao_program:replacement->program,3);
     game_uniform(s->command,1,OPTIONS_BIND,(uintptr_t)options,sizeof(parameters[0]));
     // The save preview renders onto the finished menu image, after scene compositing.
     const float *scene=kind==SAVE_PREVIEW_FLAT?scene_neutral:scene_parameters();
@@ -644,13 +711,14 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     return kind;
 }
 
-static void end_toon(State *s,FlatVariant kind,bool ambient_occlusion)
+static void end_toon(State *s,FlatVariant kind,bool ambient_occlusion,bool mapped)
 {
     if(kind==FLAT_VARIANTS) return;
     game_uniform(s->command,1,SCENE_BIND,s->scene.gpu,s->scene.size);
     game_uniform(s->command,1,OPTIONS_BIND,s->options.gpu,s->options.size);
     game_bind_program(s->command,s->program,s->stages);
     game_attrib(s->command,s->attrib_count,s->attrib);
+    if(mapped) game_texture(s->command,1,NORMAL_TEXTURE,s->texture_handle[NORMAL_TEXTURE]);
     if(ambient_occlusion){
         game_uniform(s->command,1,AO_BIND,s->ao.gpu,s->ao.size);
         game_texture(s->command,1,1,s->texture_handle[1]);
@@ -716,8 +784,8 @@ static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
     State *s=state_for(command);
     if(s) draw->vertices=s->first_vertex.gpu;
     observe_depth_copy(s,draw->count);
-    bool ambient_occlusion=false;
-    FlatVariant kind=begin_toon(s,draw,with_base,&ambient_occlusion);
+    bool ambient_occlusion=false,mapped=false;
+    FlatVariant kind=begin_toon(s,draw,with_base,&ambient_occlusion,&mapped);
     unsigned translucent_grade=kind==FLAT_VARIANTS?bind_translucent_grade(s):0;
     bool two_sided=!translucent_grade && kind!=SAVE_PREVIEW_FLAT && bind_two_sided(s,kind==WORLD_FLAT,draw);
     draw_elements(command,draw,with_base);
@@ -727,7 +795,7 @@ static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
         game_uniform(command,1,OPTIONS_BIND,s->options.gpu,s->options.size);
         game_bind_program(command,s->program,s->stages);
     }
-    end_toon(s,kind,ambient_occlusion);
+    end_toon(s,kind,ambient_occlusion,mapped);
     capture_contour(s,draw,with_base);
 }
 
@@ -819,6 +887,8 @@ static void publish_settings(void)
     p[SO_SCATTER]=0.19f*settings[TOON_scatter]/100.f;
     p[SO_HIGHLIGHT_KNEE]=0.83f;
     p[SO_HIGHLIGHT_RANGE]=0.20f;
+    p[SO_NORMAL_STRENGTH]=settings[TOON_normal_strength]/100.f;
+    p[SO_NORMAL_DEBUG]=settings[TOON_normal_debug];
     p[SO_AO_STRENGTH]=settings[TOON_ao]*0.007f;
     p[SO_AO_RADIUS]=(float)settings[TOON_ao_radius];
     for(unsigned c=0;c<3;c++) p[SO_AO_INK+c]=0.72f*(1.f-settings[TOON_ao_red+c]/255.f);
@@ -870,11 +940,12 @@ enum {
     AOC4_SIZE=offsetof(SettingsFile, values)+TOON_outline*sizeof(int32_t),
     AOC3_SIZE=offsetof(SettingsFile, values)+TOON_weapon_enabled*sizeof(int32_t),
     AOC2_SIZE=offsetof(SettingsFile, values)+TOON_rim_hardness*sizeof(int32_t),
+    AOC8_SIZE=offsetof(SettingsFile, values)+TOON_normal_strength*sizeof(int32_t),
 };
 
 static bool valid_settings_size(uint64_t size)
 {
-    return size==sizeof(SettingsFile) || size==AOC7_SIZE || size==AOC6_SIZE || size==AOC5_SIZE || size==AOC4_SIZE || size==AOC3_SIZE || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
+    return size==sizeof(SettingsFile) || size==AOC8_SIZE || size==AOC7_SIZE || size==AOC6_SIZE || size==AOC5_SIZE || size==AOC4_SIZE || size==AOC3_SIZE || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
            size==TON7_SIZE || size==TON6_SIZE;
 }
 
@@ -887,7 +958,8 @@ static void read_settings(void)
     if(valid_settings_size(size) && igImFileRead(&file,size,1,handle)==1){
         // 6.2's last field was a style choice. Defaults apply to the new effect.
         unsigned fields=0;
-        if(file.magic==AOC8 && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOC9 && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOC8 && size==AOC8_SIZE) fields=TOON_normal_strength;
         if(file.magic==AOC7 && size==AOC7_SIZE) fields=TOON_silhouette_width;
         if(file.magic==AOC6 && size==AOC6_SIZE) fields=TOON_shading_enabled;
         if(file.magic==AOC5 && size==AOC5_SIZE) fields=TOON_silhouette;
@@ -940,7 +1012,7 @@ static void save_settings(void)
     unsigned handle=igImFileOpen(settings_path,"rb+");
     save_status=-1;
     if(!handle) return;
-    SettingsFile file={.magic=AOC8};
+    SettingsFile file={.magic=AOC9};
     uint64_t size=igImFileGetSize(handle);
     bool correct=valid_settings_size(size);
     for(unsigned i=0;i<TOON_COUNT;i++) file.values[i]=settings[i];
@@ -979,9 +1051,10 @@ static void install(void)
 #define INSTALL(off,old,fn) old=(__typeof__(old))*(uintptr_t *)(main_text+off); *(uintptr_t *)(main_text+off)=(uintptr_t)fn;
     SLOTS(INSTALL)
 #undef INSTALL
+    hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v7.8.1)");
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8)");
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -1116,6 +1189,12 @@ void forge_onImGuiRender(void)
         changed|=slider(TOON_rim_warm,"%d%%");
         changed|=slider(TOON_satin,"%d%%");
         changed|=slider(TOON_satin_width,"%d%%");
+    }
+    if(igCollapsingHeader_TreeNodeFlags("法线贴图##AnimeToon",0)){
+        changed|=slider(TOON_normal_strength,"%d%%");
+        bool debug=settings[TOON_normal_debug]!=0;
+        changed|=igCheckbox(controls[TOON_normal_debug].label,&debug);
+        settings[TOON_normal_debug]=debug;
     }
     if(changed){
         publish_settings();

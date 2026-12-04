@@ -1,6 +1,6 @@
 {
-  "version": "7.8.1",
-  "config_magic": "AOC8",
+  "version": "8",
+  "config_magic": "AOC9",
   "default": "卡通",
   "controls": {
     "LightCutoff": 25,
@@ -47,7 +47,9 @@
     "OccludedOpacity": 100,
     "OccludedRed": 128,
     "OccludedGreen": 240,
-    "OccludedBlue": 255
+    "OccludedBlue": 255,
+    "NormalStrength": 100,
+    "NormalPreview": 0
   },
   "presets": {
     "卡通": {

@@ -8,6 +8,7 @@ enum ShadeOption {
     SO_CORE_SCALE=36, SO_CORE_BIAS=37, SO_AO_STRENGTH=38, SO_AO_RADIUS=39, SO_AO_INK=40,
     SO_GRADE_ACTIVE=43, SO_CONTRAST=44, SO_COLOR_BIAS=45, SO_GAMMA_INV=46, SO_GAMMA_ACTIVE=47,
     SO_HUE_MATRIX=48,
+    SO_NORMAL_STRENGTH=60, SO_NORMAL_DEBUG=61,
     SO_LINE_OPACITY=RAMP_WORD+4*RAMP_SAMPLES, SO_LINE_WIDTH, SO_LINE_COLOR,
     SO_HIDDEN_WIDTH=SO_LINE_COLOR+3, SO_HIDDEN_OPACITY, SO_HIDDEN_COLOR,
 };
@@ -37,6 +38,7 @@ static void hermite(uint64_t *out,unsigned *n,unsigned t,unsigned tmp)
 }
 
 #include "ambient_shader.inc"
+#include "normal_shader.inc"
 
 static void grade_character(uint64_t *out,unsigned *n)
 {
@@ -64,7 +66,7 @@ static void grade_character(uint64_t *out,unsigned *n)
 #undef G
 }
 
-static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion)
+static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool mapped_normal)
 {
     // The stock fragment put Base Color in R0..R2 and alpha in R3. The
     // classic diffuse grade uses the v5.3 lighting and ramp model.
@@ -86,6 +88,7 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion)
     F(PRED(EXIT,8));
     F(RSQ(LEN,LEN));
     for(unsigned c=0;c<3;c++) F(MUL(NORMAL+c,NORMAL+c,LEN));
+    if(mapped_normal) perturb_normal(out,n,NORMAL);
     dot3(out,n,LEN,VIEW,VIEW);
     F(IADD(TEMP,255,1e-8f)); F(CMP(4,0,LEN,TEMP)); F(PRED(EXIT,8));
     F(RSQ(LEN,LEN)); F(NEG(LEN,LEN));
