@@ -8,7 +8,11 @@ enum ShadeOption {
     SO_CORE_SCALE=36, SO_CORE_BIAS=37, SO_AO_STRENGTH=38, SO_AO_RADIUS=39, SO_AO_INK=40,
     SO_GRADE_ACTIVE=43, SO_CONTRAST=44, SO_COLOR_BIAS=45, SO_GAMMA_INV=46, SO_GAMMA_ACTIVE=47,
     SO_HUE_MATRIX=48,
+    SO_LINE_OPACITY=RAMP_WORD+4*RAMP_SAMPLES, SO_LINE_WIDTH, SO_LINE_COLOR,
+    SO_HIDDEN_WIDTH=SO_LINE_COLOR+3, SO_HIDDEN_OPACITY, SO_HIDDEN_COLOR,
 };
+
+_Static_assert(SO_HIDDEN_COLOR+3<=OPTION_WORDS,"outline parameters fit alongside ramp");
 
 enum SceneOption {
     SC_ACTIVE=0, SC_GAIN=1, SC_BLOOM_START=2, SC_BLOOM_RESPONSE=3,
@@ -172,7 +176,12 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion)
     F(IMUL(SATIN,SATIN,0.78f)); F(IMUL(CORE,CORE,0.22f)); F(ADD(SATIN,SATIN,CORE));
     F(MUL(SATIN,SATIN,BAND)); F(KMUL(SATIN,SATIN,SO_SATIN));
 
-    if(ambient_occlusion) sample_ambient_occlusion(out,n,AO_AMOUNT);
+    if(ambient_occlusion){
+        F(MOV(AO_AMOUNT,255));
+        unsigned skip=skip_if_disabled(out,n,SO_AO_STRENGTH,TEMP);
+        sample_ambient_occlusion(out,n,AO_AMOUNT);
+        finish_skip(out,*n,skip);
+    }
     F(IMUL(LUMA,LUMA,2.5f)); F(SAT(LUMA,LUMA));
     for(unsigned c=0;c<3;c++){
         const float satin_tint[]={1.f,0.93f,0.82f};

@@ -80,14 +80,16 @@ static BindProgram game_bind_program;
 static volatile uint8_t player_texture[REGISTER_SLOTS];
 static unsigned logged_material;
 static int32_t settings[TOON_COUNT];
-static unsigned ready, enabled_owners;
+static unsigned ready, enabled_owners, outline_owners, silhouette_owners;
+enum { MASK_MONSTER_OWNER=32, MODEL_OWNERS=PLAYER_ALBEDO|PALICO_ALBEDO|WEAPON_ALBEDO };
+static uint8_t mask_owner[REGISTER_SLOTS];
 static float parameters[128][OPTION_WORDS] __attribute__((aligned(256)));
 static unsigned parameter_slot;
 static float custom_ramp[3][3];
 static unsigned has_custom_ramp;
 static const char settings_path[]="app:/nativeNX/anime_toon/settings.bin";
 enum { TON6=0x364E4F54, TON7=0x374E4F54, TON8=0x384E4F54,
-       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41 };
+       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41, AOC5=0x35434F41, AOC6=0x36434F41, AOC7=0x37434F41, AOC8=0x38434F41 };
 static unsigned dirty_frames;
 static int save_status;
 
@@ -96,14 +98,16 @@ static int save_status;
 typedef struct { uint64_t gpu; unsigned size; } UniformRange;
 typedef struct {
     uintptr_t command, program, depth, color_target;
+    uintptr_t texture_pool,color_view,depth_view;
+    uint8_t color_mode[4];
     unsigned stages, colors, attrib_count, stream_count;
     unsigned width, height;
     bool blend, blend_add, depth_test, stencil, polygon_bound;
     uint8_t blend_source, blend_destination, color_mask, polygon[4];
     uint8_t channel_mode[4], depth_mode[8], blend_mode[8];
-    unsigned atlas_slot[2], stride[16];
+    unsigned atlas_slot[4], stride[16];
     uint32_t attrib[16];
-    uint64_t texture_handle[2];
+    uint64_t texture_handle[4];
     UniformRange game_color[4], options, scene, ao, first_vertex;
 } State;
 static State states[24];
@@ -375,7 +379,10 @@ static int create_vertex(Program *out, const uint32_t *shader, unsigned size)
 #include "legacy_lighting.inc"
 #include "two_sided.inc"
 #include "ambient_occlusion.inc"
+static void composite_silhouette(const State *,int,int,int);
+static void update_silhouette_frame(void);
 #include "scene_color.inc"
+#include "silhouette.inc"
 
 typedef enum { TOON_LIGHT, TOON_LIGHT_AO, GRADE_ONLY } FragmentEffect;
 
@@ -431,6 +438,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
     unsigned count=package[27]>>16;
     if(!count || count>16384 || package[35]<44+(4106+count*18)*4) return;
     const uint32_t *pair=(const uint32_t *)(uintptr_t)package[36]+4106;
+    mask_shader_pairs=pair; mask_shader_pair_count=count;
     unsigned candidates=0, rejected=0, ambient_programs[FLAT_VARIANTS]={0};
     for(unsigned i=0;i<count;i++,pair+=18){
         const uint32_t *vertex=(const void *)(uintptr_t)pair[8];
@@ -440,6 +448,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
         register_scene_program((uintptr_t)(original+2),fragment);
         int size=shader_bytes(fragment);
         if(!size) continue;
+        prepare_silhouette_program(init,set,graphics[36],vertex,fragment,size,(uintptr_t)(original+2));
         register_depth_copy((uintptr_t)(original+2),fragment,(unsigned)size);
         FlatVariant kind=flat_fragment(fragment,(unsigned)size);
         if(kind==FLAT_VARIANTS){
@@ -516,14 +525,14 @@ static void targets(uintptr_t command,int count,const uint32_t *colors,const uin
                     uintptr_t depth,uintptr_t view)
 {
     State *s=state_for(command);
-    if(s){s->colors=count;s->depth=depth;s->color_target=count==1 && colors?colors[0]:0;}
+    if(s){s->color_view=count==1 && views?views[0]:0;s->depth_view=view;s->colors=count;s->depth=depth;s->color_target=count==1 && colors?colors[0]:0;}
     game_targets(command,count,colors,views,depth,view);
 }
 
 static void bind_texture(uintptr_t command,int stage,int index,uint64_t handle)
 {
     State *s=state_for(command);
-    if(s && stage==1 && index>=0 && index<2){
+    if(s && stage==1 && index>=0 && index<4){
         s->atlas_slot[index]=(uint32_t)handle & 0xFFFFF;
         s->texture_handle[index]=handle;
     }
@@ -532,12 +541,12 @@ static void bind_texture(uintptr_t command,int stage,int index,uint64_t handle)
 
 static void reg_texture(uintptr_t pool,unsigned index,uintptr_t tex,uintptr_t view)
 {
-    if(index<REGISTER_SLOTS) player_texture[index]=0;
+    if(index<REGISTER_SLOTS) {player_texture[index]=0;mask_owner[index]=0;}
     game_register_texture(pool,index,tex,view);
 }
 static void reg_image(uintptr_t pool,unsigned index,uintptr_t tex,uintptr_t view)
 {
-    if(index<REGISTER_SLOTS) player_texture[index]=0;
+    if(index<REGISTER_SLOTS) {player_texture[index]=0;mask_owner[index]=0;}
     game_register_image(pool,index,tex,view);
 }
 
@@ -615,7 +624,7 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     attrs[NORMAL_INPUT]=normal;
     game_attrib(s->command,16,attrs);
     *ambient_occlusion=depth_handle!=0;
-    if(depth_handle) bind_ambient_occlusion(s,depth_handle,kind,owner);
+    if(depth_handle) bind_ambient_occlusion(s,depth_handle,kind,owner,options);
     game_bind_program(s->command,*ambient_occlusion?replacement->ao_program:replacement->program,3);
     game_uniform(s->command,1,OPTIONS_BIND,(uintptr_t)options,sizeof(parameters[0]));
     // The save preview renders onto the finished menu image, after scene compositing.
@@ -719,6 +728,7 @@ static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
         game_bind_program(command,s->program,s->stages);
     }
     end_toon(s,kind,ambient_occlusion);
+    capture_contour(s,draw,with_base);
 }
 
 static void elements(uintptr_t command,int mode,int type,int count,uint64_t address)
@@ -812,6 +822,14 @@ static void publish_settings(void)
     p[SO_AO_STRENGTH]=settings[TOON_ao]*0.007f;
     p[SO_AO_RADIUS]=(float)settings[TOON_ao_radius];
     for(unsigned c=0;c<3;c++) p[SO_AO_INK+c]=0.72f*(1.f-settings[TOON_ao_red+c]/255.f);
+    p[SO_LINE_WIDTH]=settings[TOON_line_width];
+    p[SO_LINE_OPACITY]=settings[TOON_outline]?settings[TOON_line_opacity]/100.f:0.f;
+    for(unsigned c=0;c<3;c++) p[SO_LINE_COLOR+c]=settings[TOON_line_red+c]/255.f;
+
+    p[SO_HIDDEN_WIDTH]=settings[TOON_silhouette_width];
+    p[SO_HIDDEN_OPACITY]=settings[TOON_silhouette]?settings[TOON_silhouette_opacity]/100.f:0.f;
+    for(unsigned c=0;c<3;c++) p[SO_HIDDEN_COLOR+c]=settings[TOON_silhouette_red+c]/255.f;
+
     publish_grade(p);
     for(unsigned i=0;i<RAMP_SAMPLES;i++){
         for(unsigned c=0;c<3;c++){
@@ -829,7 +847,11 @@ static void publish_settings(void)
     unsigned owners=(settings[TOON_hunter_enabled]?PLAYER_ALBEDO:0) |
                     (settings[TOON_palico_enabled]?PALICO_ALBEDO:0) |
                     (settings[TOON_weapon_enabled]?WEAPON_ALBEDO:0);
-    __atomic_store_n(&enabled_owners,owners,__ATOMIC_RELEASE);
+    unsigned hidden=PLAYER_ALBEDO | (settings[TOON_silhouette_weapon]?WEAPON_ALBEDO:0) |
+                    (settings[TOON_silhouette_palico]?PALICO_ALBEDO:0);
+    __atomic_store_n(&silhouette_owners,p[SO_HIDDEN_OPACITY]>0.f?hidden:0,__ATOMIC_RELEASE);
+    __atomic_store_n(&outline_owners,p[SO_LINE_OPACITY]>0.f?owners:0,__ATOMIC_RELEASE);
+    __atomic_store_n(&enabled_owners,settings[TOON_shading_enabled]?owners:0,__ATOMIC_RELEASE);
 }
 
 typedef struct {
@@ -842,13 +864,17 @@ enum {
     TON7_SIZE=offsetof(SettingsFile, values)+TOON_palico_enabled*sizeof(int32_t),
     TON8_SIZE=offsetof(SettingsFile, values)+TOON_ao*sizeof(int32_t),
     AOC1_SIZE=offsetof(SettingsFile, values)+TOON_hue*sizeof(int32_t),
+    AOC7_SIZE=offsetof(SettingsFile, values)+TOON_silhouette_width*sizeof(int32_t),
+    AOC6_SIZE=offsetof(SettingsFile, values)+TOON_shading_enabled*sizeof(int32_t),
+    AOC5_SIZE=offsetof(SettingsFile, values)+TOON_silhouette*sizeof(int32_t),
+    AOC4_SIZE=offsetof(SettingsFile, values)+TOON_outline*sizeof(int32_t),
     AOC3_SIZE=offsetof(SettingsFile, values)+TOON_weapon_enabled*sizeof(int32_t),
     AOC2_SIZE=offsetof(SettingsFile, values)+TOON_rim_hardness*sizeof(int32_t),
 };
 
 static bool valid_settings_size(uint64_t size)
 {
-    return size==sizeof(SettingsFile) || size==AOC3_SIZE || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
+    return size==sizeof(SettingsFile) || size==AOC7_SIZE || size==AOC6_SIZE || size==AOC5_SIZE || size==AOC4_SIZE || size==AOC3_SIZE || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
            size==TON7_SIZE || size==TON6_SIZE;
 }
 
@@ -861,7 +887,11 @@ static void read_settings(void)
     if(valid_settings_size(size) && igImFileRead(&file,size,1,handle)==1){
         // 6.2's last field was a style choice. Defaults apply to the new effect.
         unsigned fields=0;
-        if(file.magic==AOC4 && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOC8 && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOC7 && size==AOC7_SIZE) fields=TOON_silhouette_width;
+        if(file.magic==AOC6 && size==AOC6_SIZE) fields=TOON_shading_enabled;
+        if(file.magic==AOC5 && size==AOC5_SIZE) fields=TOON_silhouette;
+        if(file.magic==AOC4 && size==AOC4_SIZE) fields=TOON_outline;
         if(file.magic==AOC3 && size==AOC3_SIZE) fields=TOON_weapon_enabled;
         if(file.magic==AOC2 && size==AOC2_SIZE) fields=TOON_rim_hardness;
         if(file.magic==AOC1 && size==AOC1_SIZE) fields=TOON_hue;
@@ -910,7 +940,7 @@ static void save_settings(void)
     unsigned handle=igImFileOpen(settings_path,"rb+");
     save_status=-1;
     if(!handle) return;
-    SettingsFile file={.magic=AOC4};
+    SettingsFile file={.magic=AOC8};
     uint64_t size=igImFileGetSize(handle);
     bool correct=valid_settings_size(size);
     for(unsigned i=0;i<TOON_COUNT;i++) file.values[i]=settings[i];
@@ -951,7 +981,7 @@ static void install(void)
 #undef INSTALL
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v7.4)");
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v7.8.1)");
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -982,6 +1012,15 @@ static bool slider(unsigned field,const char *format)
     return igSliderInt(controls[field].label,&settings[field],controls[field].low,controls[field].high,format,0);
 }
 
+static bool edit_color(const char *label,unsigned first)
+{
+    float color[3];
+    for(unsigned i=0;i<3;i++) color[i]=settings[first+i]/255.f;
+    if(!igColorEdit3(label,color,0)) return false;
+    for(unsigned i=0;i<3;i++) settings[first+i]=(int)(scene_clamp(color[i],0.f,1.f)*255.f+0.5f);
+    return true;
+}
+
 void forge_onImGuiRender(void)
 {
     enum { DEFAULT_OPEN=1<<5 };
@@ -1002,10 +1041,39 @@ void forge_onImGuiRender(void)
     igSameLine(0,10);
     if(igButton("写实",(struct ImVec2){0,0})) preset=realistic_preset;
     if(preset){
-        for(unsigned i=0;i<TOON_COUNT;i++)
+        for(unsigned i=0;i<TOON_outline;i++)
             if(i!=TOON_hunter_enabled && i!=TOON_palico_enabled && i!=TOON_weapon_enabled)
                 settings[i]=preset[i];
+        settings[TOON_outline]=preset==toon_defaults;
+        if(preset==toon_defaults)
+            for(unsigned i=TOON_line_width;i<=TOON_line_blue;i++) settings[i]=preset[i];
         changed=true;
+    }
+    bool shading=settings[TOON_shading_enabled]!=0;
+    changed|=igCheckbox(controls[TOON_shading_enabled].label,&shading);
+    settings[TOON_shading_enabled]=shading;
+    if(igCollapsingHeader_TreeNodeFlags("遮挡剪影##AnimeToon",0)){
+        bool silhouette=settings[TOON_silhouette]!=0;
+        changed|=igCheckbox(controls[TOON_silhouette].label,&silhouette);
+        settings[TOON_silhouette]=silhouette;
+        bool weapon_shadow=settings[TOON_silhouette_weapon]!=0;
+        changed|=igCheckbox(controls[TOON_silhouette_weapon].label,&weapon_shadow);
+        settings[TOON_silhouette_weapon]=weapon_shadow;
+        igSameLine(0,10);
+        bool palico_shadow=settings[TOON_silhouette_palico]!=0;
+        changed|=igCheckbox(controls[TOON_silhouette_palico].label,&palico_shadow);
+        settings[TOON_silhouette_palico]=palico_shadow;
+        changed|=slider(TOON_silhouette_width,"%d px");
+        changed|=slider(TOON_silhouette_opacity,"%d%%");
+        changed|=edit_color("剪影颜色",TOON_silhouette_red);
+    }
+    if(igCollapsingHeader_TreeNodeFlags("模型描边##AnimeToon",0)){
+        bool outline=settings[TOON_outline]!=0;
+        changed|=igCheckbox(controls[TOON_outline].label,&outline);
+        settings[TOON_outline]=outline;
+        changed|=slider(TOON_line_width,"%d px");
+        changed|=slider(TOON_line_opacity,"%d%%");
+        changed|=edit_color("线条颜色",TOON_line_red);
     }
     if(igCollapsingHeader_TreeNodeFlags("整体调色##AnimeToon",DEFAULT_OPEN)){
         changed|=slider(TOON_hue,"%+d°");

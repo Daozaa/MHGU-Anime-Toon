@@ -48,7 +48,7 @@ static uint64_t ambient_depth_handle(const State *s,const float *options,FlatVar
     return kind==SAVE_PREVIEW_FLAT?(s->texture_handle[0]&~(uint64_t)TEXTURE_MASK)|native[-3]:0;
 }
 
-static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant kind,unsigned owner)
+static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant kind,unsigned owner,const float *options)
 {
     float *uniforms=ao_uniforms[ao_frame%128];
     uniforms[0]=1.f/s->width;

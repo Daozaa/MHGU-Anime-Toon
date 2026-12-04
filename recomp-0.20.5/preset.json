@@ -1,6 +1,6 @@
 {
-  "version": "7.4",
-  "config_magic": "AOC4",
+  "version": "7.8.1",
+  "config_magic": "AOC8",
   "default": "卡通",
   "controls": {
     "LightCutoff": 25,
@@ -32,7 +32,22 @@
     "Gamma": 95,
     "Brightness": -5,
     "RimHardness": 75,
-    "WeaponEnabled": 1
+    "WeaponEnabled": 1,
+    "OutlineEnabled": 1,
+    "OutlineWidth": 1,
+    "OutlineOpacity": 75,
+    "OutlineRed": 0,
+    "OutlineGreen": 0,
+    "OutlineBlue": 0,
+    "OccludedHunter": 1,
+    "ToonEnabled": 1,
+    "OccludedWeapon": 1,
+    "OccludedPalico": 1,
+    "OccludedWidth": 2,
+    "OccludedOpacity": 100,
+    "OccludedRed": 128,
+    "OccludedGreen": 240,
+    "OccludedBlue": 255
   },
   "presets": {
     "卡通": {
@@ -62,7 +77,13 @@
       "Contrast": 105,
       "Gamma": 95,
       "Brightness": -5,
-      "RimHardness": 75
+      "RimHardness": 75,
+      "OutlineEnabled": 1,
+      "OutlineWidth": 1,
+      "OutlineOpacity": 75,
+      "OutlineRed": 0,
+      "OutlineGreen": 0,
+      "OutlineBlue": 0
     },
     "写实": {
       "LightCutoff": 45,
@@ -91,7 +112,8 @@
       "Contrast": 117,
       "Gamma": 100,
       "Brightness": -3,
-      "RimHardness": 0
+      "RimHardness": 0,
+      "OutlineEnabled": 0
     }
   }
 }

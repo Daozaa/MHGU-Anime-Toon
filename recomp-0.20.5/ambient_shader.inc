@@ -42,3 +42,19 @@ static void sample_ambient_occlusion(uint64_t *out,unsigned *n,unsigned coverage
     E(NEG(coverage,coverage));
 #undef E
 }
+
+// Branch uniformly for a disabled effect, before its first texture fetch.
+static unsigned skip_if_disabled(uint64_t *out,unsigned *n,unsigned option,unsigned temp)
+{
+    emit(out,n,LOAD(temp,option));
+    emit(out,n,CMP(2,0,temp,255));
+    unsigned at=*n;
+    emit(out,n,NOP);
+    return at;
+}
+
+static void finish_skip(uint64_t *out,unsigned end,unsigned at)
+{
+    unsigned offset=(word_offset(end)-word_offset(at)-1)*8;
+    out[word_offset(at)]=PRED(U64(0xE24000000007000F)|((uint64_t)offset<<20),0);
+}

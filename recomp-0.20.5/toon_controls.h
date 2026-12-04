@@ -31,7 +31,22 @@
     X(gamma, "Gamma", "伽马", 95, 25, 250) \
     X(brightness, "Brightness", "亮度", -5, -100, 100) \
     X(rim_hardness, "RimHardness", "边缘光硬度", 75, 0, 100) \
-    X(weapon_enabled, "WeaponEnabled", "武器", 1, 0, 1)
+    X(weapon_enabled, "WeaponEnabled", "武器", 1, 0, 1) \
+    X(outline, "OutlineEnabled", "启用描边", 1, 0, 1) \
+    X(line_width, "OutlineWidth", "线宽", 1, 1, 6) \
+    X(line_opacity, "OutlineOpacity", "不透明度", 75, 0, 100) \
+    X(line_red, "OutlineRed", "红", 0, 0, 255) \
+    X(line_green, "OutlineGreen", "绿", 0, 0, 255) \
+    X(line_blue, "OutlineBlue", "蓝", 0, 0, 255) \
+    X(silhouette, "OccludedHunter", "启用遮挡剪影", 1, 0, 1) \
+    X(shading_enabled, "ToonEnabled", "卡通着色", 1, 0, 1) \
+    X(silhouette_weapon, "OccludedWeapon", "武器##Occluded", 1, 0, 1) \
+    X(silhouette_palico, "OccludedPalico", "随从猫##Occluded", 1, 0, 1) \
+    X(silhouette_width, "OccludedWidth", "线宽##OccludedContour", 2, 1, 8) \
+    X(silhouette_opacity, "OccludedOpacity", "不透明度##OccludedContour", 100, 0, 100) \
+    X(silhouette_red, "OccludedRed", "红", 128, 0, 255) \
+    X(silhouette_green, "OccludedGreen", "绿", 240, 0, 255) \
+    X(silhouette_blue, "OccludedBlue", "蓝", 255, 0, 255)
 #define TOON_ENUM(id, key, label, value, lo, hi) TOON_##id,
 enum { TOON_CONTROLS(TOON_ENUM) TOON_COUNT };
 #define TOON_DEFAULT(id, key, label, value, lo, hi) value,

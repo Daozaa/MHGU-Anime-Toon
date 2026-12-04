@@ -66,7 +66,7 @@ static void blend_state(uintptr_t command,const uint8_t *values)
 static void color_state(uintptr_t command,const uint8_t *values)
 {
     State *s=state_for(command);
-    if(s) s->blend=values[0]&1;
+    if(s){s->blend=values[0]&1;copy_bytes(s->color_mode,values,4);}
     game_color(command,values);
 }
 
@@ -242,6 +242,7 @@ static void arrays(uintptr_t command,int mode,int first,int count)
         }
     }
     game_arrays(command,mode,first,count);
+    composite_silhouette(s,mode,first,count);
 }
 
 static const float *scene_parameters(void)
@@ -252,6 +253,7 @@ static const float *scene_parameters(void)
 
 static void present(uintptr_t queue,uintptr_t window,int texture)
 {
+    update_silhouette_frame();
     ao_frame++;
     static bool logged,logged_overlay;
     unsigned next=(scene_slot+1)%32;
