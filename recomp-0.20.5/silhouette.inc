@@ -200,17 +200,6 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
     if(!(visible|hidden) || !composite_count || !s || !s->depth_test || s->stencil ||
        s->blend || s->colors!=1 || s->color_mask!=15 || !s->depth || !s->color_target ||
        !s->blend_mode[5] || !s->color_mode[1] || s->width<640 || s->height<360) return;
-    unsigned scene=active_scene();
-    bool preview=false;
-    if(!scene && visible){
-        for(unsigned i=0;i<program_count[SAVE_PREVIEW_FLAT];i++)
-            if(programs[SAVE_PREVIEW_FLAT][i].original==s->program){preview=true;break;}
-    }
-    if(!preview && (!scene || !ao_depth.handle || ao_depth.scene!=scene || ao_frame-ao_depth.frame>1 ||
-       s->width/2!=ao_depth.width || s->height/2!=ao_depth.height)) return;
-    const uint32_t *depth_header=(const void *)s->depth;
-    if(depth_header[-1]!=s->depth || depth_header[-4]!=0x35 ||
-       (!preview && depth_header[-3]!=(ao_depth.handle&0xFFFFF))) return;
     if(source_depth && (source_depth!=s->depth || source_color!=s->color_target)) return;
 
     unsigned owners[4], touched=0;
@@ -221,6 +210,14 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
     }
     unsigned occluders=hidden?nearby_occluders:0;
     if(!(touched & (visible|hidden|occluders))) return;
+    unsigned scene=active_scene();
+    bool preview=false;
+    if(!scene && visible){
+        for(unsigned i=0;i<program_count[SAVE_PREVIEW_FLAT];i++)
+            if(programs[SAVE_PREVIEW_FLAT][i].original==s->program){preview=true;break;}
+    }
+    unsigned depth_slot=depth_texture_slot(s);
+    if(!depth_slot || (!preview && !is_world_depth(s,scene,depth_slot))) return;
     unsigned used=mask_sampled_slots(s->program), owner=0;
     for(unsigned i=0;i<4;i++)
         if(used&(1u<<i)) owner|=owners[i];

@@ -49,7 +49,7 @@ static const struct { const char *label; int low, high; } controls[] = {
 };
 
 enum {
-    REGISTER_SLOTS=8192, MATERIAL_CONSTANT=0x23823D1B, MRL_FLAT_ALPHA_BLEND=0xD3B1D18E,
+    REGISTER_SLOTS=32768, MATERIAL_CONSTANT=0x23823D1B, MRL_FLAT_ALPHA_BLEND=0xD3B1D18E,
     MRL_STRAIGHT_ALPHA_BLEND=0x23BAF188,
     MRL_TEXTURE=0x241F5DEB, MRL_ALBEDO=0xCD06F371, MRL_TRANSPARENCY=0x171DD572,
     ALPHA_FROM_ALBEDO=0x8E54A573, PLAYER_ALBEDO=1, PLAYER_CUTOUT=2,
@@ -92,7 +92,7 @@ static float custom_ramp[3][3];
 static unsigned has_custom_ramp;
 static const char settings_path[]="app:/nativeNX/anime_toon/settings.bin";
 enum { TON6=0x364E4F54, TON7=0x374E4F54, TON8=0x384E4F54,
-       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41, AOC5=0x35434F41, AOC6=0x36434F41, AOC7=0x37434F41, AOC8=0x38434F41, AOC9=0x39434F41 };
+       AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41, AOC5=0x35434F41, AOC6=0x36434F41, AOC7=0x37434F41, AOC8=0x38434F41, AOC9=0x39434F41, AOCA=0x61434F41 };
 static unsigned dirty_frames;
 static int save_status;
 
@@ -659,11 +659,15 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     if(!normal) return FLAT_VARIANTS;
     unsigned slot_index=__atomic_load_n(&parameter_slot,__ATOMIC_ACQUIRE);
     const float *options=parameters[slot_index];
+    if(kind==WORLD_FLAT) remember_world_depth(s);
     uint64_t depth_handle=replacement->ao_program?ambient_depth_handle(s,options,kind):0;
-    uint32_t tangent=packed_tangent(s,normal);
     uintptr_t mapped_shader=replacement->mapped_program[depth_handle!=0];
-    unsigned map_id=tangent && mapped_shader && !s->blend && (owner&PLAYER_ALBEDO) && options[SO_NORMAL_STRENGTH]>0.f
-        ?mapped_texture(s,slot):0;
+    uint32_t tangent=0;
+    unsigned map_id=0;
+    if(mapped_shader && !s->blend && (owner&PLAYER_ALBEDO) && options[SO_NORMAL_STRENGTH]>0.f){
+        tangent=packed_tangent(s,normal);
+        if(tangent) map_id=mapped_texture(s,slot);
+    }
     if(depth_handle && kind==SAVE_PREVIEW_FLAT){
         // Populate the preview's own depth before sampling it. The original
         // draw preserves UVs, alpha rejection and culling on this pass.
@@ -891,6 +895,9 @@ static void publish_settings(void)
     p[SO_NORMAL_DEBUG]=settings[TOON_normal_debug];
     p[SO_AO_STRENGTH]=settings[TOON_ao]*0.007f;
     p[SO_AO_RADIUS]=(float)settings[TOON_ao_radius];
+    unsigned quality=settings[TOON_quality];
+    p[SO_AO_DIAGONALS]=quality==QUALITY_FULL?1.f:0.f;
+    p[SO_AO_AVERAGE]=quality==QUALITY_FULL?0.25f:0.5f;
     for(unsigned c=0;c<3;c++) p[SO_AO_INK+c]=0.72f*(1.f-settings[TOON_ao_red+c]/255.f);
     p[SO_LINE_WIDTH]=settings[TOON_line_width];
     p[SO_LINE_OPACITY]=settings[TOON_outline]?settings[TOON_line_opacity]/100.f:0.f;
@@ -919,8 +926,8 @@ static void publish_settings(void)
                     (settings[TOON_weapon_enabled]?WEAPON_ALBEDO:0);
     unsigned hidden=PLAYER_ALBEDO | (settings[TOON_silhouette_weapon]?WEAPON_ALBEDO:0) |
                     (settings[TOON_silhouette_palico]?PALICO_ALBEDO:0);
-    __atomic_store_n(&silhouette_owners,p[SO_HIDDEN_OPACITY]>0.f?hidden:0,__ATOMIC_RELEASE);
-    __atomic_store_n(&outline_owners,p[SO_LINE_OPACITY]>0.f?owners:0,__ATOMIC_RELEASE);
+    __atomic_store_n(&silhouette_owners,quality!=QUALITY_LIGHT && p[SO_HIDDEN_OPACITY]>0.f?hidden:0,__ATOMIC_RELEASE);
+    __atomic_store_n(&outline_owners,quality!=QUALITY_LIGHT && p[SO_LINE_OPACITY]>0.f?owners:0,__ATOMIC_RELEASE);
     __atomic_store_n(&enabled_owners,settings[TOON_shading_enabled]?owners:0,__ATOMIC_RELEASE);
 }
 
@@ -941,11 +948,12 @@ enum {
     AOC3_SIZE=offsetof(SettingsFile, values)+TOON_weapon_enabled*sizeof(int32_t),
     AOC2_SIZE=offsetof(SettingsFile, values)+TOON_rim_hardness*sizeof(int32_t),
     AOC8_SIZE=offsetof(SettingsFile, values)+TOON_normal_strength*sizeof(int32_t),
+    AOC9_SIZE=offsetof(SettingsFile, values)+TOON_quality*sizeof(int32_t),
 };
 
 static bool valid_settings_size(uint64_t size)
 {
-    return size==sizeof(SettingsFile) || size==AOC8_SIZE || size==AOC7_SIZE || size==AOC6_SIZE || size==AOC5_SIZE || size==AOC4_SIZE || size==AOC3_SIZE || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
+    return size==sizeof(SettingsFile) || size==AOC9_SIZE || size==AOC8_SIZE || size==AOC7_SIZE || size==AOC6_SIZE || size==AOC5_SIZE || size==AOC4_SIZE || size==AOC3_SIZE || size==AOC2_SIZE || size==AOC1_SIZE || size==TON8_SIZE ||
            size==TON7_SIZE || size==TON6_SIZE;
 }
 
@@ -958,7 +966,8 @@ static void read_settings(void)
     if(valid_settings_size(size) && igImFileRead(&file,size,1,handle)==1){
         // 6.2's last field was a style choice. Defaults apply to the new effect.
         unsigned fields=0;
-        if(file.magic==AOC9 && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOCA && size==sizeof(file)) fields=TOON_COUNT;
+        if(file.magic==AOC9 && size==AOC9_SIZE) fields=TOON_quality;
         if(file.magic==AOC8 && size==AOC8_SIZE) fields=TOON_normal_strength;
         if(file.magic==AOC7 && size==AOC7_SIZE) fields=TOON_silhouette_width;
         if(file.magic==AOC6 && size==AOC6_SIZE) fields=TOON_shading_enabled;
@@ -1012,7 +1021,7 @@ static void save_settings(void)
     unsigned handle=igImFileOpen(settings_path,"rb+");
     save_status=-1;
     if(!handle) return;
-    SettingsFile file={.magic=AOC9};
+    SettingsFile file={.magic=AOCA};
     uint64_t size=igImFileGetSize(handle);
     bool correct=valid_settings_size(size);
     for(unsigned i=0;i<TOON_COUNT;i++) file.values[i]=settings[i];
@@ -1054,7 +1063,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8)");
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.1.1)");
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -1113,15 +1122,25 @@ void forge_onImGuiRender(void)
     if(igButton("卡通",(struct ImVec2){0,0})) preset=toon_defaults;
     igSameLine(0,10);
     if(igButton("写实",(struct ImVec2){0,0})) preset=realistic_preset;
+    igSameLine(0,10);
+    if(igButton("写实2",(struct ImVec2){0,0})) preset=realistic2_preset;
     if(preset){
-        for(unsigned i=0;i<TOON_outline;i++)
-            if(i!=TOON_hunter_enabled && i!=TOON_palico_enabled && i!=TOON_weapon_enabled)
-                settings[i]=preset[i];
-        settings[TOON_outline]=preset==toon_defaults;
-        if(preset==toon_defaults)
-            for(unsigned i=TOON_line_width;i<=TOON_line_blue;i++) settings[i]=preset[i];
+        if(preset==realistic2_preset){
+            for(unsigned i=0;i<TOON_quality;i++) settings[i]=preset[i];
+        }else{
+            for(unsigned i=0;i<TOON_outline;i++)
+                if(i!=TOON_hunter_enabled && i!=TOON_palico_enabled && i!=TOON_weapon_enabled)
+                    settings[i]=preset[i];
+            settings[TOON_outline]=preset[TOON_outline];
+            if(preset==toon_defaults)
+                for(unsigned i=TOON_line_width;i<=TOON_line_blue;i++) settings[i]=preset[i];
+        }
         changed=true;
     }
+    changed|=igCombo_Str(controls[TOON_quality].label,&settings[TOON_quality],
+                        "完整\0均衡\0省电\0",3);
+    if(settings[TOON_quality]==QUALITY_LIGHT)
+        igTextUnformatted("省电模式暂停模型描边和遮挡剪影。",0);
     bool shading=settings[TOON_shading_enabled]!=0;
     changed|=igCheckbox(controls[TOON_shading_enabled].label,&shading);
     settings[TOON_shading_enabled]=shading;

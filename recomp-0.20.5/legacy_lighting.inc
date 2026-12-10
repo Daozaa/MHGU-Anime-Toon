@@ -8,7 +8,7 @@ enum ShadeOption {
     SO_CORE_SCALE=36, SO_CORE_BIAS=37, SO_AO_STRENGTH=38, SO_AO_RADIUS=39, SO_AO_INK=40,
     SO_GRADE_ACTIVE=43, SO_CONTRAST=44, SO_COLOR_BIAS=45, SO_GAMMA_INV=46, SO_GAMMA_ACTIVE=47,
     SO_HUE_MATRIX=48,
-    SO_NORMAL_STRENGTH=60, SO_NORMAL_DEBUG=61,
+    SO_NORMAL_STRENGTH=60, SO_NORMAL_DEBUG=61, SO_AO_DIAGONALS=62, SO_AO_AVERAGE=63,
     SO_LINE_OPACITY=RAMP_WORD+4*RAMP_SAMPLES, SO_LINE_WIDTH, SO_LINE_COLOR,
     SO_HIDDEN_WIDTH=SO_LINE_COLOR+3, SO_HIDDEN_OPACITY, SO_HIDDEN_COLOR,
 };
@@ -120,6 +120,7 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
 
     // Old PNG ramps were sampled at 33 points and linearly interpolated.
     // Preserve luminance when tinting, including strongly colored textures.
+    unsigned skip_ramp=skip_if_disabled(out,n,SO_RAMP,TEMP);
     F(IMUL(BAND_POS,BAND,32.f)); F(IADD(TEMP,255,31.f));
     F(REG(U64(0x5C60038000070000),RAMP_INDEX,BAND_POS,TEMP));
     F(F2I(RAMP_INDEX,RAMP_INDEX)); F(I2F(TEMP,RAMP_INDEX));
@@ -150,6 +151,7 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
         F(MUL(TEMP,TINTED+c,TINT_LUMA));
         F(SUB(TEMP,TEMP,c)); F(FMA(c,RAMP_WEIGHT,TEMP,c));
     }
+    finish_skip(out,*n,skip_ramp);
     dot_option(out,n,LUMA,0,SO_LUMA);
 
     F(LOAD(TEMP,SO_RIM_BIAS)); F(SAT_KFMA(RIM,FRESNEL,SO_RIM_SCALE,TEMP));

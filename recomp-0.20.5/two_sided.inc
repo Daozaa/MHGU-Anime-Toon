@@ -79,6 +79,7 @@ static bool bind_two_sided(const State *s,bool shaded,const DrawGeometry *draw)
 {
     enum { CULL_BACK=2 };
     if(!preserve_equipment_sides || !s || !s->depth_test ||
+       (!shaded && (!s->polygon_bound || s->polygon[0]!=CULL_BACK)) ||
        !(__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE)&TWO_SIDED_OWNERS) ||
        !is_toon_geometry(s,shaded,draw) || !s->polygon_bound || s->polygon[0]!=CULL_BACK)
         return false;

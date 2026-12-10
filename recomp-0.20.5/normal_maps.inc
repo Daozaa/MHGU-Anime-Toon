@@ -1,6 +1,6 @@
 // Explicit model opt-in: the MRL has an extra texture-table name formed
 // from its Base Color name plus "_ATN". The game does not load that entry.
-enum { NORMAL_MAPS=16, NORMAL_STORE_BYTES=12*1024*1024,
+enum { NORMAL_MAPS=16, NORMAL_MODELS=128, NORMAL_STORE_BYTES=12*1024*1024,
        TEXTURE_ALLOCATOR=0x86C41C, TEXTURE_REGISTER_RETURN=0x86C4F0,
        TEXTURE_POOL_OFFSET=0x540, TEXTURE_WORDS=256,
        NORMAL_MAP_MISSING=~0u,
@@ -8,10 +8,12 @@ enum { NORMAL_MAPS=16, NORMAL_STORE_BYTES=12*1024*1024,
 typedef struct {
     uint32_t magic, width, height, levels, bytes;
 } NormalHeader;
-static struct {
+typedef struct {
     char path[64];
-    unsigned map;
-} normal_models[REGISTER_SLOTS];
+    unsigned map, slot;
+} NormalModel;
+static NormalModel normal_models[NORMAL_MODELS];
+static uint8_t normal_model_index[REGISTER_SLOTS];
 static struct {
     char path[64];
     uint64_t object[32];
@@ -33,9 +35,10 @@ static int (*normal_texture_init)(void *,const void *);
 
 static void clear_normal_model(unsigned index)
 {
-    if(index>=REGISTER_SLOTS) return;
-    normal_models[index].path[0]=0;
-    normal_models[index].map=0;
+    if(index>=REGISTER_SLOTS || !normal_model_index[index]) return;
+    NormalModel *model=&normal_models[normal_model_index[index]-1];
+    model->slot=0;
+    normal_model_index[index]=0;
 }
 
 static bool name_equal(const char *a,const char *b)
@@ -56,9 +59,19 @@ static void register_normal_model(unsigned slot,const char *base,const uint8_t *
         const uint32_t *entry=(const void *)(table+76*i);
         const char *name=(const void *)(entry+3);
         if(entry[0]==MRL_TEXTURE && name_equal(path,name)){
-            if(!name_equal(path,normal_models[slot].path)){
-                copy_bytes(normal_models[slot].path,path,n+5);
-                normal_models[slot].map=0;
+            unsigned index=normal_model_index[slot];
+            if(!index){
+                unsigned free_slot=0;
+                while(free_slot<NORMAL_MODELS && normal_models[free_slot].slot) free_slot++;
+                if(free_slot==NORMAL_MODELS) return;
+                index=free_slot+1;
+                normal_model_index[slot]=index;
+            }
+            NormalModel *model=&normal_models[index-1];
+            if(!model->slot || !name_equal(path,model->path)){
+                copy_bytes(model->path,path,n+5);
+                model->slot=slot;
+                model->map=0;
             }
             return;
         }
@@ -189,13 +202,15 @@ static unsigned load_normal_map(const char *name)
 
 static unsigned mapped_texture(const State *s,unsigned slot)
 {
-    if(!normal_game_pool || s->texture_pool!=normal_game_pool || !normal_models[slot].path[0])
+    unsigned index=normal_model_index[slot];
+    if(!index || !normal_game_pool || s->texture_pool!=normal_game_pool)
         return 0;
-    unsigned id=normal_models[slot].map;
+    NormalModel *model=&normal_models[index-1];
+    unsigned id=model->map;
     if(!id){
-        id=load_normal_map(normal_models[slot].path);
-        normal_models[slot].map=id?id:NORMAL_MAP_MISSING;
-        if(!id) forge_log_trace("[Anime Toon] Normal map unavailable for %s. Using vertex normals.",normal_models[slot].path);
+        id=load_normal_map(model->path);
+        model->map=id?id:NORMAL_MAP_MISSING;
+        if(!id) forge_log_trace("[Anime Toon] Normal map unavailable for %s. Using vertex normals.",model->path);
     }
     return id==NORMAL_MAP_MISSING?0:id;
 }

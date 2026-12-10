@@ -4,6 +4,9 @@ static uint64_t sample_depth(unsigned dest,unsigned x,unsigned y)
     return U64(0xD84000AFF0070000)|((uint64_t)y<<20)|(x<<8)|dest;
 }
 
+static unsigned skip_if_disabled(uint64_t *out,unsigned *n,unsigned option,unsigned temp);
+static void finish_skip(uint64_t *out,unsigned end,unsigned at);
+
 static void sample_ambient_occlusion(uint64_t *out,unsigned *n,unsigned coverage)
 {
     enum { X=39,Y,Z,DX,DY,U,V,FRONT,BACK,TERM,FALLOFF,SCALE,ONE };
@@ -19,6 +22,7 @@ static void sample_ambient_occlusion(uint64_t *out,unsigned *n,unsigned coverage
     // Opposed sample pairs reject planar slopes. Fade samples outside the
     // immediate depth neighborhood so occlusion stays near contact edges.
     const int8_t directions[4][2]={{1,0},{0,1},{1,1},{1,-1}};
+    unsigned skip_diagonals=0;
     for(unsigned i=0;i<4;i++){
         int dx=directions[i][0], dy=directions[i][1];
         for(unsigned side=0;side<2;side++){
@@ -35,9 +39,13 @@ static void sample_ambient_occlusion(uint64_t *out,unsigned *n,unsigned coverage
         E(MAX(FALLOFF,FRONT,BACK)); E(IADD(FALLOFF,FALLOFF,-0.035f));
         E(IMUL(FALLOFF,FALLOFF,16.f)); E(SAT(FALLOFF,FALLOFF));
         E(SUB(FALLOFF,ONE,FALLOFF)); E(FMA(coverage,TERM,FALLOFF,coverage));
-        if(i==1){E(IMUL(DX,DX,0.7071068f)); E(IMUL(DY,DY,0.7071068f));}
+        if(i==1){
+            skip_diagonals=skip_if_disabled(out,n,SO_AO_DIAGONALS,TERM);
+            E(IMUL(DX,DX,0.7071068f)); E(IMUL(DY,DY,0.7071068f));
+        }
     }
-    E(IMUL(coverage,coverage,0.25f));
+    finish_skip(out,*n,skip_diagonals);
+    E(KMUL(coverage,coverage,SO_AO_AVERAGE));
     E(KMUL(coverage,coverage,SO_AO_STRENGTH));
     E(NEG(coverage,coverage));
 #undef E

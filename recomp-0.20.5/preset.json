@@ -1,6 +1,6 @@
 {
-  "version": "8",
-  "config_magic": "AOC9",
+  "version": "8.1.1",
+  "config_magic": "AOCa",
   "default": "卡通",
   "controls": {
     "LightCutoff": 25,
@@ -35,7 +35,7 @@
     "WeaponEnabled": 1,
     "OutlineEnabled": 1,
     "OutlineWidth": 1,
-    "OutlineOpacity": 75,
+    "OutlineOpacity": 25,
     "OutlineRed": 0,
     "OutlineGreen": 0,
     "OutlineBlue": 0,
@@ -49,7 +49,8 @@
     "OccludedGreen": 240,
     "OccludedBlue": 255,
     "NormalStrength": 100,
-    "NormalPreview": 0
+    "NormalDebug": 0,
+    "RenderQuality": 1
   },
   "presets": {
     "卡通": {
@@ -82,7 +83,7 @@
       "RimHardness": 75,
       "OutlineEnabled": 1,
       "OutlineWidth": 1,
-      "OutlineOpacity": 75,
+      "OutlineOpacity": 25,
       "OutlineRed": 0,
       "OutlineGreen": 0,
       "OutlineBlue": 0
@@ -116,6 +117,60 @@
       "Brightness": -3,
       "RimHardness": 0,
       "OutlineEnabled": 0
+    },
+    "写实2": {
+      "LightCutoff": 50,
+      "TransitionWidth": 71,
+      "LightLevel": 114,
+      "DarkLevel": 67,
+      "RampStrength": 9,
+      "LightYaw": -57,
+      "LightPitch": 41,
+      "WarmShadows": 100,
+      "RimLight": 29,
+      "RimWidth": 100,
+      "RimWarmth": 50,
+      "Satin": 100,
+      "SatinWidth": 67,
+      "BounceLight": 76,
+      "Saturation": 90,
+      "HunterEnabled": 1,
+      "RampPalette": 1,
+      "ShadowScatter": 100,
+      "PalicoEnabled": 1,
+      "AmbientOcclusion": 65,
+      "OcclusionRadius": 7,
+      "OcclusionRed": 80,
+      "OcclusionGreen": 53,
+      "OcclusionBlue": 53,
+      "Hue": 0,
+      "Contrast": 117,
+      "Gamma": 100,
+      "Brightness": -3,
+      "RimHardness": 0,
+      "WeaponEnabled": 1,
+      "OutlineEnabled": 0,
+      "OutlineWidth": 1,
+      "OutlineOpacity": 75,
+      "OutlineRed": 0,
+      "OutlineGreen": 0,
+      "OutlineBlue": 0,
+      "OccludedHunter": 1,
+      "ToonEnabled": 1,
+      "OccludedWeapon": 1,
+      "OccludedPalico": 1,
+      "OccludedWidth": 2,
+      "OccludedOpacity": 100,
+      "OccludedRed": 128,
+      "OccludedGreen": 240,
+      "OccludedBlue": 255,
+      "NormalStrength": 50,
+      "NormalDebug": 0
     }
+  },
+  "quality_modes": {
+    "完整": 0,
+    "均衡": 1,
+    "省电": 2
   }
 }

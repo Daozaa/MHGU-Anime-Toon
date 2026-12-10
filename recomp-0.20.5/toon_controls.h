@@ -34,7 +34,7 @@
     X(weapon_enabled, "WeaponEnabled", "武器", 1, 0, 1) \
     X(outline, "OutlineEnabled", "启用描边", 1, 0, 1) \
     X(line_width, "OutlineWidth", "线宽", 1, 1, 6) \
-    X(line_opacity, "OutlineOpacity", "不透明度", 75, 0, 100) \
+    X(line_opacity, "OutlineOpacity", "不透明度", 25, 0, 100) \
     X(line_red, "OutlineRed", "红", 0, 0, 255) \
     X(line_green, "OutlineGreen", "绿", 0, 0, 255) \
     X(line_blue, "OutlineBlue", "蓝", 0, 0, 255) \
@@ -48,7 +48,8 @@
     X(silhouette_green, "OccludedGreen", "绿", 240, 0, 255) \
     X(silhouette_blue, "OccludedBlue", "蓝", 255, 0, 255) \
     X(normal_strength, "NormalStrength", "法线强度", 100, 0, 200) \
-    X(normal_debug, "NormalDebug", "预览变换后的法线", 0, 0, 1)
+    X(normal_debug, "NormalDebug", "预览变换后的法线", 0, 0, 1) \
+    X(quality, "RenderQuality", "渲染质量", 1, 0, 2)
 #define TOON_ENUM(id, key, label, value, lo, hi) TOON_##id,
 enum { TOON_CONTROLS(TOON_ENUM) TOON_COUNT };
 #define TOON_DEFAULT(id, key, label, value, lo, hi) value,
@@ -82,6 +83,57 @@ static const int32_t realistic_preset[TOON_COUNT] = {
     [TOON_brightness] = -3,
     [TOON_rim_hardness] = 0,
 };
+static const int32_t realistic2_preset[TOON_COUNT] = {
+    [TOON_cutoff] = 50,
+    [TOON_width] = 71,
+    [TOON_light] = 114,
+    [TOON_dark] = 67,
+    [TOON_ramp] = 9,
+    [TOON_yaw] = -57,
+    [TOON_pitch] = 41,
+    [TOON_warm] = 100,
+    [TOON_rim] = 29,
+    [TOON_rim_width] = 100,
+    [TOON_rim_warm] = 50,
+    [TOON_satin] = 100,
+    [TOON_satin_width] = 67,
+    [TOON_bounce] = 76,
+    [TOON_saturation] = 90,
+    [TOON_hunter_enabled] = 1,
+    [TOON_palette] = 1,
+    [TOON_scatter] = 100,
+    [TOON_palico_enabled] = 1,
+    [TOON_ao] = 65,
+    [TOON_ao_radius] = 7,
+    [TOON_ao_red] = 80,
+    [TOON_ao_green] = 53,
+    [TOON_ao_blue] = 53,
+    [TOON_hue] = 0,
+    [TOON_contrast] = 117,
+    [TOON_gamma] = 100,
+    [TOON_brightness] = -3,
+    [TOON_rim_hardness] = 0,
+    [TOON_weapon_enabled] = 1,
+    [TOON_outline] = 0,
+    [TOON_line_width] = 1,
+    [TOON_line_opacity] = 75,
+    [TOON_line_red] = 0,
+    [TOON_line_green] = 0,
+    [TOON_line_blue] = 0,
+    [TOON_silhouette] = 1,
+    [TOON_shading_enabled] = 1,
+    [TOON_silhouette_weapon] = 1,
+    [TOON_silhouette_palico] = 1,
+    [TOON_silhouette_width] = 2,
+    [TOON_silhouette_opacity] = 100,
+    [TOON_silhouette_red] = 128,
+    [TOON_silhouette_green] = 240,
+    [TOON_silhouette_blue] = 255,
+    [TOON_normal_strength] = 50,
+    [TOON_normal_debug] = 0,
+};
+
+enum { QUALITY_FULL, QUALITY_BALANCED, QUALITY_LIGHT };
 #define TOON_PANEL_ID 0x324E4F54u
 // One Forge writer and one renderer reader. A settings change is published with an even sequence.
 typedef struct {
