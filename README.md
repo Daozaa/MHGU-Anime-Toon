@@ -28,3 +28,6 @@
 - [Relink 0.3.4](relink-0.3.4/使用说明.md)
 - [Recomp 0.17.9](recomp-0.17.9/使用说明.md)
 
+## 许可
+
+GPL-3.0，见 `LICENSE`。Copyright (C) 2026 Daze。
