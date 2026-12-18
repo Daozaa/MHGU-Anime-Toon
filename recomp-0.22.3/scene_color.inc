@@ -212,6 +212,8 @@ static void observe_overlay(const State *s,int first)
     if(!grade_observed) scene_height=s->height;
 }
 
+#include "air.inc"
+
 static void arrays(uintptr_t command,int mode,int first,int count)
 {
     State *s=state_for(command);
@@ -250,7 +252,7 @@ static void arrays(uintptr_t command,int mode,int first,int count)
             break;
         }
     }
-    game_arrays(command,mode,first,count);
+    if(!render_air(s,command,mode,first,count)) game_arrays(command,mode,first,count);
     composite_silhouette(s,mode,first,count);
 }
 
@@ -309,6 +311,8 @@ static void present(uintptr_t queue,uintptr_t window,int texture)
         }
     }
     scene_key=active_scene();
+    if(fog_key!=scene_key) fog_key=0;
+    if(air_key!=scene_key) air_key=0;
     advance_geometry(scene_key);
     __atomic_store_n(&scene_slot,next,__ATOMIC_RELEASE);
     grade_observed=bloom_observed=threshold_observed=false;

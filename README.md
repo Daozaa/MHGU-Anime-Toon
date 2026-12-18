@@ -6,10 +6,17 @@
 
 | 游戏版本 | 下载 |
 | --- | --- |
-| MHGU Recomp 0.22.3，内置 Forge 2.0，GU 1.4.0 游戏数据 | [Anime Toon v8.6](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v8.6) |
+| MHGU Recomp 0.22.3，内置 Forge 2.0，GU 1.4.0 游戏数据 | [Anime Toon v8.10](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v8.10) |
 | MHGU Recomp 0.20.5，内置 Forge 2.0，GU 1.4.0 游戏数据 | [Anime Toon v8.1.1](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v8.1.1) |
 | MHGU Relink 0.3.4，`0.3.4-20261118-autor-sheathe` 构建 | [Anime Toon v5.4](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v5.4) |
 | MHGU Recomp 0.17.9 | [Anime Toon v5.3](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v5.4) |
+
+## v8.10 · Recomp 0.22.3
+
+- 村庄、集会所和自宅使用场景光源的深度图计算角色投影。任务中的自阴影和独立开关也可使用。
+- 新增全景空气透视。可调远景浓度、起雾距离、跟随场景雾色比例和自定雾色。
+- 阴影内的高光、边缘光和头发高光可分别调节。
+- 自阴影默认强度 20%，明暗过渡 85%。面板的重置按钮使用新版默认值。
 
 ## v8.6 · Recomp 0.22.3
 

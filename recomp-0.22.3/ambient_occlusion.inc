@@ -8,7 +8,7 @@ static struct {
     uintptr_t depth;
     unsigned width, height, scene, frame;
 } world_depth;
-static float ao_uniforms[128][64] __attribute__((aligned(256)));
+static float ao_uniforms[128][2][64] __attribute__((aligned(256)));
 enum { DEPTH_TEXTURE_MASK=0xFFFFF };
 
 static void register_depth_copy(uintptr_t program,const uint32_t *shader,unsigned size)
@@ -64,7 +64,7 @@ static bool is_world_depth(const State *s,unsigned scene,unsigned slot)
 
 static uint64_t ambient_depth_handle(const State *s,const float *options,FlatVariant kind)
 {
-    if(options[SO_AO_STRENGTH]<=0.f || !s->depth_test || s->blend || s->color_mask!=15 ||
+    if((options[SO_AO_STRENGTH]<=0.f && (kind!=WORLD_FLAT || options[SO_SELF]<=0.f)) || !s->depth_test || s->blend || s->color_mask!=15 ||
        !s->depth || (s->depth&3) || !s->width || !s->height) return 0;
     enum { DEPTH_LEQUAL=4 };
     if(kind==SAVE_PREVIEW_FLAT && (!options[SO_AO_DIAGONALS] ||
@@ -85,12 +85,18 @@ static uint64_t ambient_depth_handle(const State *s,const float *options,FlatVar
     return (sampler&~(uint64_t)DEPTH_TEXTURE_MASK)|slot;
 }
 
+#include "sun.inc"
+
 static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant kind,unsigned owner,const float *options)
 {
-    float *uniforms=ao_uniforms[ao_frame%128];
+    bool receiver=kind==WORLD_FLAT && options[SO_SELF]>0.f && match_sun(s);
+    float *uniforms=ao_uniforms[ao_frame%128][receiver];
+    uniforms[2]=0.f;
+    if(receiver)bind_sun(s,uniforms,handle);
+    else game_texture(s->command,1,SUN_TEXTURE,s->texture_handle[0]);
     uniforms[0]=1.f/s->width;
     uniforms[1]=1.f/s->height;
-    game_uniform(s->command,1,AO_BIND,(uintptr_t)uniforms,sizeof(ao_uniforms[0]));
+    game_uniform(s->command,1,AO_BIND,(uintptr_t)uniforms,sizeof(ao_uniforms[0][0]));
     game_texture(s->command,1,1,handle);
     static unsigned logged_preview;
     static unsigned logged_scene;
@@ -99,6 +105,6 @@ static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant ki
         forge_log_trace("[Anime Toon] Applied colored ambient occlusion to save selection %s",owner_name(owner));
     }else if(kind==WORLD_FLAT && logged_scene!=active_scene()){
         logged_scene=active_scene();
-        forge_log_trace("[Anime Toon] Applied colored ambient occlusion from camera depth");
+        forge_log_trace("[Anime Toon] Character depth active (AO %u, sun shadow %u)",(unsigned)(!options[SO_ONLY] && options[SO_AO_STRENGTH]>0),(unsigned)receiver);
     }
 }

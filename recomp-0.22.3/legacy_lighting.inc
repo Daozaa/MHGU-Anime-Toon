@@ -14,9 +14,12 @@ enum ShadeOption {
     SO_MASK_ENABLED=SO_HIDDEN_COLOR+3, SO_MASK_DEBUG, SO_MASK_SATIN,
     SO_MASK_RIM=SO_MASK_SATIN+3, SO_MASK_FILL=SO_MASK_RIM+3,
     SO_POLISH=SO_MASK_FILL+3, SO_WRAP, SO_SPEC_TINT,
+    SO_SELF, SO_SELF_EDGE, SO_SELF_FORM, SO_SELF_SCALE, SO_SELF_BIAS, SO_ONLY, SO_SELF_INK,
+    SO_AIR=SO_SELF_INK+3, SO_AIR_START, SO_AIR_AUTO, SO_AIR_RGB,
+    SO_SHADE_SPEC=SO_AIR_RGB+3, SO_SHADE_RIM, SO_SHADE_HAIR_DELTA,
 };
 
-_Static_assert(SO_SPEC_TINT<OPTION_WORDS,"outline parameters fit alongside ramp");
+_Static_assert(SO_SHADE_HAIR_DELTA<OPTION_WORDS,"lighting parameters fit alongside ramp");
 
 enum SceneOption {
     SC_ACTIVE=0, SC_GAIN=1, SC_BLOOM_START=2, SC_BLOOM_RESPONSE=3,
@@ -41,6 +44,7 @@ static void hermite(uint64_t *out,unsigned *n,unsigned t,unsigned tmp)
 }
 
 #include "ambient_shader.inc"
+#include "self.inc"
 #include "normal_shader.inc"
 
 static void grade_character(uint64_t *out,unsigned *n)
@@ -78,12 +82,17 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
         FRESNEL=16, RIM=17, SATIN=18, HALF=19, LUMA=22, TINT_LUMA=23,
         BAND_POS=24, RAMP_INDEX=25, RAMP_FRACTION=26, RAMP_WEIGHT=27,
         RAMP_COLOR=28, TINTED=31, HUE_LUMA=34, A=35, B=36, SCATTER=37, CORE=38,
-        AO_AMOUNT=52, EDGE=53, MASK=54, SOFT=57, CHROMA=58, LOBE=59,
+        AO_AMOUNT=52, EDGE=53, MASK=54, SOFT=57, CHROMA=58, LOBE=59, SELF_AMOUNT_REG=80, SHADOW_COVERAGE=81,
     };
 #define F(w) emit(out,n,(w))
     for(unsigned c=0;c<3;c++){
         F(IPA(NORMAL+c,0x170+4*c));
         F(IPA(VIEW+c,0x160+4*c));
+    }
+    // Invalid normals exit with the identity multiplier on a standalone draw.
+    if(ambient_occlusion && !material && !mapped_normal){
+        F(LOAD(TEMP,SO_ONLY)); F(CMP(5,0,TEMP,255));
+        for(unsigned c=0;c<3;c++) F(PRED(IADD(c,255,1.f),0));
     }
     dot3(out,n,LEN,NORMAL,NORMAL);
     F(IADD(TEMP,255,0.04f)); F(CMP(4,0,LEN,TEMP));
@@ -115,6 +124,17 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
     F(ABS(TEMP,TEMP)); F(SAT(TEMP,TEMP));
     F(IADD(FRESNEL,255,1.f)); F(SUB(FRESNEL,FRESNEL,TEMP));
 
+    if(ambient_occlusion){
+        self_shadow(out,n,SELF_AMOUNT_REG,NORMAL,SHADOW_COVERAGE);
+        if(!material && !mapped_normal){
+            unsigned toon=skip_if_disabled(out,n,SO_ONLY,TEMP);
+            for(unsigned c=0;c<3;c++){
+                F(IADD(A,255,1.f)); F(KFMA(c,SELF_AMOUNT_REG,SO_SELF_INK+c,A));
+            }
+            F(EXIT);
+            finish_skip(out,*n,toon);
+        }
+    }
     dot_option(out,n,NL,NORMAL,SO_KEY);
     F(LOAD(TEMP,SO_BAND_BIAS)); F(SAT_KFMA(BAND,NL,SO_BAND_SCALE,TEMP));
     hermite(out,n,BAND,TEMP);
@@ -229,6 +249,12 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
         dot_option(out,n,A,MASK,SO_MASK_RIM); F(FMA(RIM,A,RIM,RIM));
     }
     if(ambient_occlusion){
+        // Blend specular multipliers at hair mask boundaries, then fade
+        // both lighting terms across the native shadow. AO stays independent.
+        F(IADD(TEMP,255,1.f)); F(LOAD(A,SO_SHADE_SPEC));
+        if(material) F(KFMA(A,MASK+1,SO_SHADE_HAIR_DELTA,A));
+        F(FMA(B,SHADOW_COVERAGE,A,TEMP)); F(MUL(SATIN,SATIN,B));
+        F(KFMA(A,SHADOW_COVERAGE,SO_SHADE_RIM,TEMP)); F(MUL(RIM,RIM,A));
         F(MOV(AO_AMOUNT,255));
         unsigned skip=skip_if_disabled(out,n,SO_AO_STRENGTH,TEMP);
         sample_ambient_occlusion(out,n,AO_AMOUNT);
@@ -253,6 +279,8 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
         if(ambient_occlusion){
             F(IADD(TEMP,255,1.f));
             F(KFMA(TEMP,AO_AMOUNT,SO_AO_INK+c,TEMP));
+            F(MUL(c,c,TEMP));
+            F(IADD(TEMP,255,1.f)); F(KFMA(TEMP,SELF_AMOUNT_REG,SO_SELF_INK+c,TEMP));
             F(MUL(c,c,TEMP));
         }
         F(FMA(c,A,B,c)); F(KFMA(c,EDGE,SO_RIM+c,c)); F(MAX(c,c,255));

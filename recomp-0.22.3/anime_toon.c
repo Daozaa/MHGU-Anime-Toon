@@ -54,7 +54,7 @@ enum {
     MRL_TEXTURE=0x241F5DEB, MRL_ALBEDO=0xCD06F371, MRL_TRANSPARENCY=0x171DD572,
     ALPHA_FROM_ALBEDO=0x8E54A573, PLAYER_ALBEDO=1, PLAYER_CUTOUT=2,
     PLAYER_FLAT_BLEND=4, PALICO_ALBEDO=8, WEAPON_ALBEDO=16, TWO_SIDED_OWNERS=PLAYER_ALBEDO|WEAPON_ALBEDO,
-    PROGRAMS=40, CONTROL_BYTES=0x740, VS_BYTES=0x4000, FS_BYTES=0x2800,
+    PROGRAMS=40, CONTROL_BYTES=0x740, VS_BYTES=0x4000, FS_BYTES=0x4800,
     TANGENT_INPUT=13, NORMAL_INPUT=15, OPTIONS_CBUF=10, OPTIONS_BIND=7,
     SCENE_CBUF=11, SCENE_BIND=8, AO_CBUF=12, AO_BIND=9,
     OPTION_WORDS=256, RAMP_SAMPLES=33, RAMP_WORD=64, SCENE_WORDS=192,
@@ -125,10 +125,10 @@ typedef struct {
     bool blend, blend_add, depth_test, stencil, polygon_bound;
     uint8_t blend_source, blend_destination, color_mask, polygon[4];
     uint8_t channel_mode[4], depth_mode[8], blend_mode[8];
-    unsigned atlas_slot[4], stride[16];
+    unsigned atlas_slot[5], stride[16];
     uint32_t attrib[16];
-    uint64_t texture_handle[4];
-    UniformRange game_color[4], options, scene, ao, first_vertex;
+    uint64_t texture_handle[5];
+    UniformRange game_color[4], options, scene, ao, first_vertex, camera;
 } State;
 static State states[24];
 static State *cached;
@@ -413,6 +413,7 @@ static int create_vertex(uint64_t *out, uint32_t *control,const uint32_t *shader
     return finish_shader(out,control,VS_BYTES,n,code,ctl,size);
 }
 
+#include "features.inc"
 #include "legacy_lighting.inc"
 #include "two_sided.inc"
 #include "ambient_occlusion.inc"
@@ -497,6 +498,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
         register_scene_program((uintptr_t)(original+2),fragment);
         int size=shader_bytes(fragment);
         if(!size) continue;
+        prepare_air(init,set,graphics[36],vertex,fragment,size,(uintptr_t)(original+2));
         prepare_silhouette_program(init,set,graphics[36],vertex,fragment,size,(uintptr_t)(original+2));
         register_depth_copy((uintptr_t)(original+2),fragment,(unsigned)size);
         FlatVariant kind=flat_fragment(fragment,(unsigned)size);
@@ -615,7 +617,7 @@ static void targets(uintptr_t command,int count,const uint32_t *colors,const uin
 static void bind_texture(uintptr_t command,int stage,int index,uint64_t handle)
 {
     State *s=state_for(command);
-    if(s && stage==1 && index>=0 && index<4){
+    if(s && stage==1 && index>=0 && index<5){
         s->atlas_slot[index]=(uint32_t)handle & 0xFFFFF;
         s->texture_handle[index]=handle;
     }
@@ -640,8 +642,10 @@ static void reg_image(uintptr_t pool,unsigned index,uintptr_t tex,uintptr_t view
 static void uniform(uintptr_t command,int stage,int index,uint64_t addr,unsigned size)
 {
     State *s=state_for(command);
+    if(s && stage==0 && index==1) s->camera=(UniformRange){addr,size};
     if(s && stage==1){
         UniformRange range={addr,size};
+        if((index==7 || index==9) && size==80) observe_fog(range);
         if(index>=0 && index<4) s->game_color[index]=range;
         if(index==OPTIONS_BIND) s->options=range;
         if(index==SCENE_BIND) s->scene=range;
@@ -695,15 +699,28 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     const float *options=owner_parameters[group_for(owner)][slot_index];
     if(kind==WORLD_FLAT) remember_world_depth(s);
     uint64_t depth_handle=replacement->ao_program?ambient_depth_handle(s,options,kind):0;
+    if(options[SO_ONLY] && (!depth_handle || kind!=WORLD_FLAT || !match_sun(s)))return FLAT_VARIANTS;
+    // The render fix attaches exposure to the original flat material. In
+    // shadow-only mode let it draw normally, then modulate visible pixels.
+    bool standalone=options[SO_ONLY]!=0;
+    if(standalone){
+        if(!s->blend_mode[5] || !s->color_mode[1] || s->stencil) return FLAT_VARIANTS;
+        draw_elements(s->command,draw,with_base);
+        uint8_t color[4],depth[8];
+        copy_bytes(color,s->color_mode,4); color[0]|=1;
+        copy_bytes(depth,s->depth_mode,8); depth[1]=0; depth[2]=DEPTH_EQUAL;
+        const uint8_t multiply[8]={0,9,1,1,2,1,1,0};
+        game_color(s->command,color); game_blend(s->command,multiply); game_depth_state(s->command,depth);
+    }
     uintptr_t mapped_shader=replacement->mapped_program[depth_handle!=0];
     uint32_t tangent=0;
     unsigned map_id=0;
-    if(mapped_shader && !s->blend && (owner&PLAYER_ALBEDO) && options[SO_NORMAL_STRENGTH]>0.f){
+    if(!options[SO_ONLY] && mapped_shader && !s->blend && (owner&PLAYER_ALBEDO) && options[SO_NORMAL_STRENGTH]>0.f){
         tangent=packed_tangent(s,normal);
         if(tangent) map_id=mapped_texture(s,slot,false);
     }
     uintptr_t mask_shader=replacement->material_program[map_id!=0][depth_handle!=0];
-    unsigned mask_id=mask_shader && !s->blend && options[SO_MASK_ENABLED]>0.f?mapped_texture(s,slot,true):0;
+    unsigned mask_id=!options[SO_ONLY] && mask_shader && !s->blend && options[SO_MASK_ENABLED]>0.f?mapped_texture(s,slot,true):0;
     if(depth_handle && kind==SAVE_PREVIEW_FLAT){
         // Populate the preview's own depth before sampling it. The original
         // draw preserves UVs, alpha rejection and culling on this pass.
@@ -723,7 +740,7 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     game_attrib(s->command,16,attrs);
     *ambient_occlusion=depth_handle!=0;
     if(depth_handle) bind_ambient_occlusion(s,depth_handle,kind,owner,options);
-    *mapped=(map_id?1:0)|(mask_id?2:0);
+    *mapped=(map_id?1:0)|(mask_id?2:0)|(standalone?4:0);
     if(mask_id){
         drawn_masks|=owner;
         game_texture(s->command,1,MATERIAL_TEXTURE,(s->texture_handle[0]&~(uint64_t)TEXTURE_ID_MASK)|mask_id);
@@ -751,11 +768,12 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     if(kind==WORLD_FLAT) logged_owners[SAVE_PREVIEW_FLAT]=0;
     if(owner&~logged_owners[kind]){
         logged_owners[kind]|=owner;
-        forge_log_trace("[Anime Toon] Applied camera light to %s%s (%d indices)",
+        forge_log_trace(options[SO_ONLY]?"[Anime Toon] Independent sun shadow on %s%s (%d indices)":
+                        "[Anime Toon] Applied camera light to %s%s (%d indices)",
                         kind==SAVE_PREVIEW_FLAT?"save selection ":"",owner_name(owner),draw->count);
     }
     static bool logged_scene;
-    if(scene[SC_ACTIVE] && !logged_scene){
+    if(!standalone && scene[SC_ACTIVE] && !logged_scene){
         logged_scene=true;
         forge_log_trace("[Anime Toon] Applied integrated exposure compensation to a character draw");
     }
@@ -769,11 +787,17 @@ static void end_toon(State *s,FlatVariant kind,bool ambient_occlusion,unsigned m
     game_uniform(s->command,1,OPTIONS_BIND,s->options.gpu,s->options.size);
     game_bind_program(s->command,s->program,s->stages);
     game_attrib(s->command,s->attrib_count,s->attrib);
+    if(mapped&4){
+        game_depth_state(s->command,s->depth_mode);
+        game_blend(s->command,s->blend_mode);
+        game_color(s->command,s->color_mode);
+    }
     if(mapped&2) game_texture(s->command,1,MATERIAL_TEXTURE,s->texture_handle[MATERIAL_TEXTURE]);
     if(mapped&1) game_texture(s->command,1,NORMAL_TEXTURE,s->texture_handle[NORMAL_TEXTURE]);
     if(ambient_occlusion){
         game_uniform(s->command,1,AO_BIND,s->ao.gpu,s->ao.size);
         game_texture(s->command,1,1,s->texture_handle[1]);
+        game_texture(s->command,1,SUN_TEXTURE,s->texture_handle[SUN_TEXTURE]);
         if(kind==SAVE_PREVIEW_FLAT) game_depth_state(s->command,s->depth_mode);
     }
 }
@@ -784,6 +808,7 @@ static unsigned bind_translucent_grade(const State *s)
 {
     if(!s || !s->blend || !s->depth_test || s->colors!=1 || s->color_mask!=15 || s->stages!=3) return false;
     unsigned owners=__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE);
+    if(parameters[__atomic_load_n(&parameter_slot,__ATOMIC_ACQUIRE)][SO_ONLY])return 0;
     unsigned tags[2]={0};
     for(unsigned i=0;i<2;i++){
         unsigned slot=s->atlas_slot[i];
@@ -836,6 +861,7 @@ static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
 {
     State *s=state_for(command);
     if(s) draw->vertices=s->first_vertex.gpu;
+    observe_sun(s);
     observe_depth_copy(s,draw->count);
     bool ambient_occlusion=false;
     unsigned mapped=0;
@@ -955,6 +981,22 @@ static void make_parameters(float *p,const int32_t *settings,int quality_global,
     p[SO_HIDDEN_OPACITY]=settings[TOON_silhouette]?settings[TOON_silhouette_opacity]/100.f:0.f;
     for(unsigned c=0;c<3;c++) p[SO_HIDDEN_COLOR+c]=settings[TOON_silhouette_red+c]/255.f;
 
+    p[SO_AIR]=fx.v[AIR_ON]?fx.v[AIR_AMOUNT]*.01f:0.f;
+    p[SO_AIR_AUTO]=fx.v[AIR_AUTO]*.01f;
+    p[SO_AIR_START]=fx.v[AIR_START];
+    p[SO_SELF]=fx.v[SELF_ON]?fx.v[SELF_AMOUNT]*.01f:0.f;
+    p[SO_SHADE_SPEC]=(lights.satin-100)*.01f;
+    p[SO_SHADE_RIM]=(lights.rim-100)*.01f;
+    p[SO_SHADE_HAIR_DELTA]=(lights.hair-lights.satin)*.01f;
+    p[SO_SELF_FORM]=fx.v[SELF_FORM]*.01f;
+    p[SO_SELF_EDGE]=quality==QUALITY_LIGHT?0.f:fx.v[SELF_SOFT]*(quality==QUALITY_FULL?.018f:.010f);
+    float grad=.12f+fx.v[SELF_GRAD]*.011f;
+    p[SO_SELF_SCALE]=1.f/grad;
+    p[SO_SELF_BIAS]=.5f-.5f/grad;
+    for(unsigned c=0;c<3;c++){
+        p[SO_AIR_RGB+c]=fx.v[AIR_RGB+c]/255.f;
+        p[SO_SELF_INK+c]=1.f-fx.v[SELF_RGB+c]/255.f;
+    }
     p[SO_POLISH]=polish*0.01f;
     p[SO_WRAP]=polish*0.0023f;
     p[SO_SPEC_TINT]=polish*0.004f;
@@ -986,9 +1028,11 @@ static void publish_settings(void)
     float *p=parameters[next];
     unsigned quality=settings[TOON_quality];
     make_parameters(p,settings,quality,profiles.polish[0]);
+    p[SO_ONLY]=!settings[TOON_shading_enabled];
     for(unsigned i=0;i<3;i++){
         if(profiles.independent&(1u<<i)) make_parameters(owner_parameters[i][next],profiles.values[i],quality,profiles.polish[i+1]);
         else copy_bytes(owner_parameters[i][next],p,sizeof(parameters[0]));
+        owner_parameters[i][next][SO_ONLY]=p[SO_ONLY];
         owner_parameters[i][next][SO_NORMAL_DEBUG]=settings[TOON_normal_debug];
     }
     __atomic_store_n(&parameter_slot,next,__ATOMIC_RELEASE);
@@ -999,7 +1043,7 @@ static void publish_settings(void)
                     (settings[TOON_silhouette_palico]?PALICO_ALBEDO:0);
     __atomic_store_n(&silhouette_owners,quality!=QUALITY_LIGHT && p[SO_HIDDEN_OPACITY]>0.f?hidden:0,__ATOMIC_RELEASE);
     __atomic_store_n(&outline_owners,quality!=QUALITY_LIGHT && p[SO_LINE_OPACITY]>0.f?owners:0,__ATOMIC_RELEASE);
-    __atomic_store_n(&enabled_owners,settings[TOON_shading_enabled]?owners:0,__ATOMIC_RELEASE);
+    __atomic_store_n(&enabled_owners,(settings[TOON_shading_enabled] || p[SO_SELF]>0.f)?owners:0,__ATOMIC_RELEASE);
 }
 
 typedef struct {
@@ -1148,6 +1192,8 @@ static void save_settings(void)
     bool written=correct && igImFileWrite(&file,bytes,1,handle)==1;
     bool closed=igImFileClose(handle);
     bool saved=save_profiles();
+    saved=feature_file(true) && saved;
+    saved=shadow_lights_file(true) && saved;
     if(closed && written && saved) save_status=1;
 }
 
@@ -1185,7 +1231,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.6)");
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.10)");
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -1200,6 +1246,8 @@ void forge_onInit(void)
     for(unsigned i=0;i<TOON_COUNT;i++) settings[i]=toon_defaults[i];
     read_settings();
     read_profiles();
+    feature_file(false);
+    shadow_lights_file(false);
     read_custom_ramp();
     publish_settings();
 }
@@ -1245,6 +1293,7 @@ void forge_onImGuiRender(void)
     settings[TOON_weapon_enabled]=weapon;
     settings[TOON_hunter_enabled]=hunter;
     settings[TOON_palico_enabled]=palico;
+    changed|=feature_panel();
     igCombo_Str("调节对象",&editing,"共用参数\0猎人\0武器\0随从猫\0",4);
     bool edit_profile=true;
     int32_t *values=editing?profiles.values[editing-1]:settings;
@@ -1298,7 +1347,7 @@ void forge_onImGuiRender(void)
     changed|=igCombo_Str(controls[TOON_quality].label,&settings[TOON_quality],
                         "完整\0均衡\0省电\0",3);
     if(settings[TOON_quality]==QUALITY_LIGHT)
-        igTextUnformatted("省电模式暂停模型描边和遮挡剪影。",0);
+        igTextUnformatted("省电模式暂停两种描边，自阴影使用单次采样。",0);
     bool shading=settings[TOON_shading_enabled]!=0;
     changed|=igCheckbox(controls[TOON_shading_enabled].label,&shading);
     settings[TOON_shading_enabled]=shading;
