@@ -2,7 +2,7 @@
 enum { AIR_ON, AIR_AMOUNT, AIR_START, AIR_AUTO, AIR_RGB, SELF_ON=AIR_RGB+3,
        SELF_AMOUNT, SELF_SOFT, SELF_GRAD, SELF_FORM, SELF_RGB, FX_COUNT=SELF_RGB+3 };
 typedef struct { unsigned magic; int v[FX_COUNT]; } FeatureSettings;
-#define FX_DEFAULTS { 0x38385441, {1,25,200,50,255,255,255,1,20,55,85,32,54,59,73} }
+#define FX_DEFAULTS { 0x38385441, {1,25,200,50,255,255,255,1,25,55,75,32,54,59,73} }
 static FeatureSettings fx=FX_DEFAULTS;
 static const char fx_path[]="app:/nativeNX/anime_toon/atmosphere.bin";
 static const int fx_low[]={0,0,20,0,0,0,0,0,0,0,0,0,0,0,0};
