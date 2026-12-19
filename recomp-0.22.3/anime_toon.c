@@ -986,6 +986,10 @@ static void make_parameters(float *p,const int32_t *settings,int quality_global,
     p[SO_AIR_START]=fx.v[AIR_START];
     p[SO_LIT]=fx.v[SELF_ON]?(light.lit-100)*.01f:0.f;
     p[SO_SHADOW_ACTIVE]=fx.v[SELF_ON] && (fx.v[SELF_AMOUNT] || light.lit!=100);
+    p[SO_BLOOM]=bloom_cfg.enabled && quality!=QUALITY_LIGHT && bloom_cfg.threshold<100 ? bloom_cfg.gain*.01f:0.f;
+    p[SO_BLOOM_THRESHOLD]=bloom_cfg.threshold*.01f;
+    p[SO_BLOOM_RANGE]=bloom_cfg.radius;
+    for(unsigned i=0;i<3;i++)p[SO_BLOOM_TINT+i]=((bloom_cfg.tint>>(8*i))&255)/255.f;
     p[SO_GLOW]=light.enabled && quality!=QUALITY_LIGHT ? light.amount*.01f:0.f;
     p[SO_RADIUS]=light.width;
     for(unsigned i=0;i<3;i++)p[SO_GLOW_RGB+i]=((light.rgb>>(8*i))&255)/255.f;
@@ -1050,7 +1054,7 @@ static void publish_settings(void)
     unsigned hidden=PLAYER_ALBEDO | (settings[TOON_silhouette_weapon]?WEAPON_ALBEDO:0) |
                     (settings[TOON_silhouette_palico]?PALICO_ALBEDO:0);
     __atomic_store_n(&silhouette_owners,quality!=QUALITY_LIGHT && p[SO_HIDDEN_OPACITY]>0.f?hidden:0,__ATOMIC_RELEASE);
-    __atomic_store_n(&outline_owners,(quality!=QUALITY_LIGHT && p[SO_LINE_OPACITY]>0.f?owners:0) | (p[SO_GLOW]>0.f?PLAYER_ALBEDO:0),__ATOMIC_RELEASE);
+    __atomic_store_n(&outline_owners,(quality!=QUALITY_LIGHT && p[SO_LINE_OPACITY]>0.f?owners:0) | ((p[SO_GLOW]>0.f || p[SO_BLOOM]>0.f)?PLAYER_ALBEDO:0),__ATOMIC_RELEASE);
     __atomic_store_n(&enabled_owners,(settings[TOON_shading_enabled] || p[SO_SHADOW_ACTIVE]>0.f)?owners:0,__ATOMIC_RELEASE);
 }
 
@@ -1203,6 +1207,7 @@ static void save_settings(void)
     saved=feature_file(true) && saved;
     saved=shadow_lights_file(true) && saved;
     saved=hunter_light_file(true) && saved;
+    saved=bloom_file(true) && saved;
     if(closed && written && saved) save_status=1;
 }
 
@@ -1240,7 +1245,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.12), shared normal strength %d%%", settings[TOON_normal_strength]);
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.13), shared normal strength %d%%", settings[TOON_normal_strength]);
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -1258,6 +1263,7 @@ void forge_onInit(void)
     feature_file(false);
     shadow_lights_file(false);
     hunter_light_file(false);
+    bloom_file(false);
     read_custom_ramp();
     publish_settings();
 }

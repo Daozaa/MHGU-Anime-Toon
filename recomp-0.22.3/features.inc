@@ -86,6 +86,26 @@ static bool hunter_light_file(bool save){
     }
     igImFileClose(h);return ok;
 }
+typedef struct { unsigned magic; int enabled,threshold,gain,radius; unsigned tint; } HunterBloom;
+#define BLOOM_DEFAULT {0x314d4c42,0,35,105,32,0xffffff}
+static HunterBloom bloom_cfg=BLOOM_DEFAULT;
+static bool bloom_file(bool save){
+    unsigned h=igImFileOpen("app:/nativeNX/anime_toon/bloom.bin",save?"rb+":"rb");
+    if(!h)return false;
+    HunterBloom disk=bloom_cfg;
+    bool ok=igImFileGetSize(h)==sizeof(disk);
+    if(ok && save)ok=igImFileWrite(&bloom_cfg,sizeof(disk),1,h)==1;
+    if(ok && !save){
+        ok=igImFileRead(&disk,sizeof(disk),1,h)==1 && disk.magic==bloom_cfg.magic &&
+          (unsigned)disk.enabled<=1 && (unsigned)disk.threshold<=100 &&
+          (unsigned)disk.gain<=400 && disk.radius>=4 && disk.radius<=64 && disk.tint<=0xffffff;
+        if(ok)bloom_cfg=disk;
+        forge_log_trace("[Anime Toon] Hunter bloom %d threshold %d gain %d radius %d tint %x",
+            bloom_cfg.enabled,bloom_cfg.threshold,bloom_cfg.gain,bloom_cfg.radius,bloom_cfg.tint);
+    }
+    igImFileClose(h);
+    return ok;
+}
 static bool feature_panel(void)
 {
     bool changed=false;
@@ -140,17 +160,36 @@ static bool feature_panel(void)
         igTextUnformatted("跟随场景光源，可独立于卡通着色使用。",0);
     }
     if(igCollapsingHeader_TreeNodeFlags("人物辉光",0)){
-        bool on=light.enabled;
-        changed|=igCheckbox("启用人物辉光",&on);light.enabled=on;
-        changed|=igSliderInt("辉光强度",&light.amount,0,150,"%d%%",0);
-        changed|=igSliderInt("辉光半径",&light.width,2,24,"%d px",0);
-        float rgb[3];for(unsigned i=0;i<3;i++)rgb[i]=((light.rgb>>(8*i))&255)/255.f;
+        bool enabled=bloom_cfg.enabled;
+        changed|=igCheckbox("启用人物辉光",&enabled);bloom_cfg.enabled=enabled;
+        changed|=igSliderInt("辉光阈值",&bloom_cfg.threshold,0,100,"%d%%",0);
+        changed|=igSliderInt("辉光强度",&bloom_cfg.gain,0,400,"%d%%",0);
+        changed|=igSliderInt("辉光范围",&bloom_cfg.radius,4,64,"%d px",0);
+        float rgb[3];
+        for(unsigned i=0;i<3;i++)rgb[i]=((bloom_cfg.tint>>(8*i))&255)/255.f;
         if(igColorEdit3("辉光颜色",rgb,0)){
+            bloom_cfg.tint=0;
+            for(unsigned i=0;i<3;i++)bloom_cfg.tint|=(rgb[i]<0?0u:rgb[i]>1?255u:(unsigned)(rgb[i]*255.f+.5f))<<(8*i);
+            changed=true;
+        }
+        if(igButton("重置人物辉光",(struct ImVec2){0,0})){
+            bloom_cfg=(HunterBloom)BLOOM_DEFAULT;changed=true;
+        }
+        igTextUnformatted("阈值越低，参与辉光的人物亮部越多。白色保留原色。",0);
+        igTextUnformatted("范围以 720p 为基准。省电模式下暂停。",0);
+    }
+    if(igCollapsingHeader_TreeNodeFlags("边缘辉光",0)){
+        bool on=light.enabled;
+        changed|=igCheckbox("启用边缘辉光",&on);light.enabled=on;
+        changed|=igSliderInt("边缘辉光强度",&light.amount,0,150,"%d%%",0);
+        changed|=igSliderInt("边缘辉光半径",&light.width,2,24,"%d px",0);
+        float rgb[3];for(unsigned i=0;i<3;i++)rgb[i]=((light.rgb>>(8*i))&255)/255.f;
+        if(igColorEdit3("边缘辉光颜色",rgb,0)){
             light.rgb=0;
             for(unsigned i=0;i<3;i++)light.rgb|=(rgb[i]<0?0u:rgb[i]>1?255u:(unsigned)(rgb[i]*255.f+.5f))<<(8*i);
             changed=true;
         }
-        if(igButton("重置辉光",(struct ImVec2){0,0})){
+        if(igButton("重置边缘辉光",(struct ImVec2){0,0})){
             int lit=light.lit;light=(HunterLight)LIGHT_DEFAULT;light.lit=lit;changed=true;
         }
         igTextUnformatted("只沿可见猎人轮廓向外扩散。省电模式下暂停。",0);

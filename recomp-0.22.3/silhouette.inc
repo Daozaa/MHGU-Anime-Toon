@@ -60,6 +60,24 @@ static bool hook_texture_pool(void)
     return false;
 }
 
+enum ContourUniform {
+    MASK_INV_WIDTH, MASK_INV_HEIGHT, MASK_LINE_WIDTH, MASK_LINE_ALPHA,
+    MASK_LINE_RGB, MASK_HIDDEN_ALPHA=7, MASK_HIDDEN_WIDTH, MASK_HIDDEN_RGB, MASK_LINE_CHANNELS=12, MASK_GLOW_ALPHA=15, MASK_GLOW_RADIUS, MASK_GLOW_RGB,
+};
+
+static uint64_t mask_uniform(unsigned reg,unsigned word)
+{
+    return CB(U64(0x4C98000000070000),reg,0,AO_CBUF,word);
+}
+
+static uint64_t sample_visibility(unsigned reg,unsigned x,unsigned y)
+{
+    // TEXS.LZ RGB on binding 3. The third component uses the second destination.
+    return U64(0xD84000E000070000)|((uint64_t)(reg+2)<<28)|((uint64_t)y<<20)|(x<<8)|reg;
+}
+
+#include "bloom.inc"
+
 static bool init_mask(unsigned width,unsigned height)
 {
     if(!silhouette_proc || !main_text) return false;
@@ -114,6 +132,19 @@ static bool init_mask(unsigned width,unsigned height)
     tx_format(builder,0x25);
     tx_storage(builder,memory_pool,0x10000);
     if(!tx_init(visible_texture,builder)) return false;
+    unsigned start=(hidden_offset+hidden_bytes+4095)&~4095u;
+    for(unsigned scale=4;scale<=8;scale*=2){
+        unsigned w=(width+scale-1)/scale,h=(height+scale-1)/scale;
+        tx_size(builder,w,h);
+        unsigned bytes=(required(builder)+4095)&~4095u;
+        if(!bytes || start>=sizeof(mask_memory) || bytes>(sizeof(mask_memory)-start)/2)continue;
+        tx_storage(builder,memory_pool,start);
+        if(!tx_init(bloom_textures[0],builder))break;
+        tx_storage(builder,memory_pool,start+bytes);
+        if(!tx_init(bloom_textures[1],builder))break;
+        for(unsigned i=0;i<2;i++)register_mask_texture((uintptr_t)descriptor_pool,BLOOM_PING_ID+i,(uintptr_t)bloom_textures[i],0);
+        bloom_width=w;bloom_height=h;break;
+    }
     register_mask_texture((uintptr_t)descriptor_pool,HIDDEN_TEXTURE_INDEX,(uintptr_t)hidden_texture,0);
     register_mask_texture((uintptr_t)descriptor_pool,VISIBLE_TEXTURE_INDEX,(uintptr_t)visible_texture,0);
     mask_width=width; mask_height=height;
@@ -299,22 +330,6 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
     game_targets(cmd,1,&s->color_target,s->color_view?&s->color_view:0,s->depth,s->depth_view);
 }
 
-enum ContourUniform {
-    MASK_INV_WIDTH, MASK_INV_HEIGHT, MASK_LINE_WIDTH, MASK_LINE_ALPHA,
-    MASK_LINE_RGB, MASK_HIDDEN_ALPHA=7, MASK_HIDDEN_WIDTH, MASK_HIDDEN_RGB, MASK_LINE_CHANNELS=12, MASK_GLOW_ALPHA=15, MASK_GLOW_RADIUS, MASK_GLOW_RGB,
-};
-
-static uint64_t mask_uniform(unsigned reg,unsigned word)
-{
-    return CB(U64(0x4C98000000070000),reg,0,AO_CBUF,word);
-}
-
-static uint64_t sample_visibility(unsigned reg,unsigned x,unsigned y)
-{
-    // TEXS.LZ RGB on binding 3. The third component uses the second destination.
-    return U64(0xD84000E000070000)|((uint64_t)(reg+2)<<28)|((uint64_t)y<<20)|(x<<8)|reg;
-}
-
 static uint64_t sample_camera_depth(unsigned reg,unsigned x,unsigned y)
 {
     return sample_depth(reg,x,y)+(U64(2)<<36); // Texture binding 2.
@@ -480,6 +495,7 @@ static void prepare_silhouette_program(InitProgram init,SetShaders set,uintptr_t
     uintptr_t obj=(uintptr_t)composites[composite_count].object;
     uint64_t stages[]={vs[22],vs[24],(uintptr_t)f->code,(uintptr_t)f->control};
     if(init(obj,device) && set(obj,2,stages)){
+        make_bloom(composite_count,init,set,device,vs,fs,size);
         composites[composite_count].original=original;
         composites[composite_count++].preview=menu;
     }
@@ -521,6 +537,7 @@ static void composite_silhouette(const State *s,int mode,int first,int count)
         game_texture(cmd,1,1,(s->texture_handle[0]&~U64(0xFFFFF))|HIDDEN_TEXTURE_INDEX);
         game_texture(cmd,1,2,(s->texture_handle[0]&~U64(0xFFFFF))|DEPTH_TEXTURE_INDEX);
         game_texture(cmd,1,3,(s->texture_handle[0]&~U64(0xFFFFF))|VISIBLE_TEXTURE_INDEX);
+        render_bloom(s,mode,first,count,i,params,options,color);
         game_bind_program(cmd,(uintptr_t)composites[i].object,3);
         game_uniform(cmd,1,AO_BIND,(uintptr_t)params,sizeof(composite_uniforms[0]));
         game_color(cmd,color);game_blend(cmd,blend);game_arrays(cmd,mode,first,count);
