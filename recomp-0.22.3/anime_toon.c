@@ -1234,7 +1234,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.11)");
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.11.1), shared normal strength %d%%", settings[TOON_normal_strength]);
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -1342,8 +1342,10 @@ void forge_onImGuiRender(void)
                 if(i!=TOON_hunter_enabled && i!=TOON_palico_enabled && i!=TOON_weapon_enabled)
                     settings[i]=preset[i];
             settings[TOON_outline]=preset[TOON_outline];
-            if(preset==toon_defaults)
+            if(preset==toon_defaults){
                 for(unsigned i=TOON_line_width;i<=TOON_line_blue;i++) settings[i]=preset[i];
+                settings[TOON_normal_strength]=preset[TOON_normal_strength];
+            }
         }
         changed=true;
     }
