@@ -1,6 +1,6 @@
 // Explicit model opt-in: the MRL has an extra texture-table name formed
 // from its Base Color name plus "_ATN". The game does not load that entry.
-enum { NORMAL_MAPS=24, NORMAL_MODELS=128, NORMAL_STORE_BYTES=16*1024*1024,
+enum { NORMAL_MAPS=64, NORMAL_MODELS=128, NORMAL_STORE_BYTES=48*1024*1024,
        TEXTURE_ALLOCATOR=0x86C41C, TEXTURE_REGISTER_RETURN=0x86C4F0,
        TEXTURE_POOL_OFFSET=0x540, TEXTURE_WORDS=256,
        NORMAL_MAP_MISSING=~0u,
@@ -145,24 +145,15 @@ static bool valid_normal_header(const NormalHeader *header,uint64_t file_size,bo
            file_size==sizeof(*header)+(uint64_t)header->bytes;
 }
 
+#include "wardrobe.inc"
 static unsigned load_model_map(const char *name,bool material)
 {
     for(unsigned i=0;i<normal_used;i++)
         if(material==normal_maps[i].material && name_equal(name,normal_maps[i].path)) return normal_maps[i].slot;
     if(normal_used==NORMAL_MAPS) return 0;
     const char *key=name;
-    const char *prefix=material?"app:/nativeNX/anime_toon/masks/":"app:/nativeNX/anime_toon/normals/";
-    char path[108];
-    unsigned offset=0;
-    while(prefix[offset]){path[offset]=prefix[offset]; offset++;}
-    while(*name){
-        char ch=*name++;
-        if(ch!='\\' && ch!='_' && !(ch>='0' && ch<='9') &&
-           !(ch>='a' && ch<='z') && !(ch>='A' && ch<='Z')) return 0;
-        path[offset++]=ch=='\\'?'/':ch;
-    }
-    if(material) offset-=4; // remove the internal _ATN key suffix
-    copy_bytes(path+offset,material?".atm":".atn",5);
+    char path[384];
+    if(!sidecar(path,name,material))return 0;
     unsigned file=igImFileOpen(path,"rb");
     if(!file) return 0;
     NormalHeader h;

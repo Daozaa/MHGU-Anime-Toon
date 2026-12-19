@@ -16,10 +16,10 @@ enum ShadeOption {
     SO_POLISH=SO_MASK_FILL+3, SO_WRAP, SO_SPEC_TINT,
     SO_SELF, SO_SELF_EDGE, SO_SELF_FORM, SO_SELF_SCALE, SO_SELF_BIAS, SO_ONLY, SO_SELF_INK,
     SO_AIR=SO_SELF_INK+3, SO_AIR_START, SO_AIR_AUTO, SO_AIR_RGB,
-    SO_SHADE_SPEC=SO_AIR_RGB+3, SO_SHADE_RIM, SO_SHADE_HAIR_DELTA,
+    SO_SHADE_SPEC=SO_AIR_RGB+3, SO_SHADE_RIM, SO_SHADE_SPEC_RGB, SO_SHADE_RIM_RGB=SO_SHADE_SPEC_RGB+3,
 };
 
-_Static_assert(SO_SHADE_HAIR_DELTA<OPTION_WORDS,"lighting parameters fit alongside ramp");
+_Static_assert(SO_SHADE_RIM_RGB+2<OPTION_WORDS,"lighting parameters fit alongside ramp");
 
 enum SceneOption {
     SC_ACTIVE=0, SC_GAIN=1, SC_BLOOM_START=2, SC_BLOOM_RESPONSE=3,
@@ -249,12 +249,17 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
         dot_option(out,n,A,MASK,SO_MASK_RIM); F(FMA(RIM,A,RIM,RIM));
     }
     if(ambient_occlusion){
-        // Blend specular multipliers at hair mask boundaries, then fade
-        // both lighting terms across the native shadow. AO stays independent.
-        F(IADD(TEMP,255,1.f)); F(LOAD(A,SO_SHADE_SPEC));
-        if(material) F(KFMA(A,MASK+1,SO_SHADE_HAIR_DELTA,A));
+        // MASK is normalized above. Unassigned coverage retains the fallback pair.
+        F(IADD(TEMP,255,1.f));
+        F(LOAD(A,SO_SHADE_SPEC));
+        if(material)for(unsigned c=0;c<3;c++)F(KFMA(A,MASK+c,SO_SHADE_SPEC_RGB+c,A));
         F(FMA(B,SHADOW_COVERAGE,A,TEMP)); F(MUL(SATIN,SATIN,B));
-        F(KFMA(A,SHADOW_COVERAGE,SO_SHADE_RIM,TEMP)); F(MUL(RIM,RIM,A));
+        if(material){
+            F(LOAD(A,SO_SHADE_RIM));
+            for(unsigned c=0;c<3;c++)F(KFMA(A,MASK+c,SO_SHADE_RIM_RGB+c,A));
+            F(FMA(A,SHADOW_COVERAGE,A,TEMP));
+        }else F(KFMA(A,SHADOW_COVERAGE,SO_SHADE_RIM,TEMP));
+        F(MUL(RIM,RIM,A));
         F(MOV(AO_AMOUNT,255));
         unsigned skip=skip_if_disabled(out,n,SO_AO_STRENGTH,TEMP);
         sample_ambient_occlusion(out,n,AO_AMOUNT);

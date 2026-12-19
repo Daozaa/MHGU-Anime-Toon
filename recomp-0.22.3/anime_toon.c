@@ -985,9 +985,12 @@ static void make_parameters(float *p,const int32_t *settings,int quality_global,
     p[SO_AIR_AUTO]=fx.v[AIR_AUTO]*.01f;
     p[SO_AIR_START]=fx.v[AIR_START];
     p[SO_SELF]=fx.v[SELF_ON]?fx.v[SELF_AMOUNT]*.01f:0.f;
-    p[SO_SHADE_SPEC]=(lights.satin-100)*.01f;
-    p[SO_SHADE_RIM]=(lights.rim-100)*.01f;
-    p[SO_SHADE_HAIR_DELTA]=(lights.hair-lights.satin)*.01f;
+    p[SO_SHADE_SPEC]=(lights.pair[0][0]-100)*.01f;
+    p[SO_SHADE_RIM]=(lights.pair[0][1]-100)*.01f;
+    for(unsigned c=0;c<3;c++){
+        p[SO_SHADE_SPEC_RGB+c]=(lights.pair[c+1][0]-lights.pair[0][0])*.01f;
+        p[SO_SHADE_RIM_RGB+c]=(lights.pair[c+1][1]-lights.pair[0][1])*.01f;
+    }
     p[SO_SELF_FORM]=fx.v[SELF_FORM]*.01f;
     p[SO_SELF_EDGE]=quality==QUALITY_LIGHT?0.f:fx.v[SELF_SOFT]*(quality==QUALITY_FULL?.018f:.010f);
     float grad=.12f+fx.v[SELF_GRAD]*.011f;
@@ -1231,7 +1234,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.10)");
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.11)");
 }
 
 void forge_onLoad(ForgeInfo *info)
