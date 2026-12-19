@@ -301,7 +301,7 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
 
 enum ContourUniform {
     MASK_INV_WIDTH, MASK_INV_HEIGHT, MASK_LINE_WIDTH, MASK_LINE_ALPHA,
-    MASK_LINE_RGB, MASK_HIDDEN_ALPHA=7, MASK_HIDDEN_WIDTH, MASK_HIDDEN_RGB, MASK_LINE_CHANNELS=12,
+    MASK_LINE_RGB, MASK_HIDDEN_ALPHA=7, MASK_HIDDEN_WIDTH, MASK_HIDDEN_RGB, MASK_LINE_CHANNELS=12, MASK_GLOW_ALPHA=15, MASK_GLOW_RADIUS, MASK_GLOW_RGB,
 };
 
 static uint64_t mask_uniform(unsigned reg,unsigned word)
@@ -365,6 +365,40 @@ static void shade_contours(uint64_t *out,unsigned *n)
     }
     E(MAX(3,22,23)); E(MAX(3,3,24)); E(MUL(3,3,18));
     finish_skip(out,*n,skip_line);
+
+    // The visible mask is white outside the hunter. Accumulate a soft halo
+    // from three staggered rings, behind the ordinary stroke, never through
+    // closer geometry. A uniform branch avoids all taps when disabled.
+    E(mask_uniform(18,MASK_GLOW_ALPHA)); E(CMP(2,0,18,255));
+    unsigned skip_glow=*n; E(NOP);
+    E(sample_visibility(19,4,5)); E(sample_camera_depth(29,4,5));
+    E(mask_uniform(30,MASK_GLOW_RADIUS));
+    E(MUL(6,16,30)); E(MUL(7,17,30)); E(MOV(22,255));
+    E(IADD(31,255,.003f));
+    static const float kernel[3][4]={
+        {.22f,.0f,.15556f,.15556f},{.509f,.2105f,.2105f,.509f},{1.f,0.f,.7071f,.7071f}};
+    for(unsigned ring=0;ring<3;ring++){
+        E(MOV(23,255));
+        for(unsigned i=0;i<8;i++){
+            unsigned j=2*(i&1);
+            float dx=kernel[ring][j],dy=kernel[ring][j+1];
+            for(unsigned r=0;r<i/2;r++){float t=dx;dx=-dy;dy=t;}
+            E(IMUL(11,6,dx)); E(IMUL(12,7,dy));
+            E(ADD(11,11,4)); E(ADD(12,12,5)); E(SAT(11,11)); E(SAT(12,12));
+            E(sample_visibility(13,11,12)); E(sample_camera_depth(30,11,12));
+            E(SUB(30,30,29)); E(CMP(4,0,30,31));
+            E(SUB(13,10,13)); E(PRED(MOV(13,255),0)); E(ADD(23,23,13));
+        }
+        E(IMUL(23,23,ring==0?.12f:ring==1?.075f:.035f)); E(ADD(22,22,23));
+    }
+    E(MUL(22,22,19)); E(MUL(22,22,18)); E(SAT(22,22));
+    E(SUB(23,10,3)); E(MUL(22,22,23)); E(ADD(23,3,22));
+    E(IADD(24,255,.0001f)); E(MAX(24,24,23)); E(RCP(24,24));
+    for(unsigned c=0;c<3;c++){
+        E(mask_uniform(25,MASK_GLOW_RGB+c)); E(MUL(c,c,3));
+        E(FMA(c,25,22,c)); E(MUL(c,c,24));
+    }
+    E(MOV(3,23)); finish_skip(out,*n,skip_glow);
 
     E(mask_uniform(25,MASK_HIDDEN_ALPHA)); E(CMP(2,0,25,255)); E(PRED(EXIT,0));
     E(sample_depth(8,4,5)|(U64(4)<<50));
@@ -471,6 +505,9 @@ static void composite_silhouette(const State *s,int mode,int first,int count)
         params[MASK_INV_HEIGHT]=1.f/s->height;
         params[MASK_LINE_WIDTH]=options[SO_LINE_WIDTH];
         params[MASK_LINE_ALPHA]=visible_channels?options[SO_LINE_OPACITY]:0.f;
+        params[MASK_GLOW_ALPHA]=(visible_channels&HUNTER_MASK)?options[SO_GLOW]:0.f;
+        params[MASK_GLOW_RADIUS]=options[SO_RADIUS]*s->height/720.f;
+        for(unsigned c=0;c<3;c++)params[MASK_GLOW_RGB+c]=options[SO_GLOW_RGB+c];
         params[MASK_HIDDEN_ALPHA]=hidden?options[SO_HIDDEN_OPACITY]:0.f;
         params[MASK_HIDDEN_WIDTH]=options[SO_HIDDEN_WIDTH];
         for(unsigned c=0;c<3;c++){

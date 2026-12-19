@@ -67,6 +67,25 @@ static bool feature_color(unsigned first,const char *label)
     for(unsigned c=0;c<3;c++) fx.v[first+c]=color[c]<0?0:color[c]>1?255:(int)(color[c]*255.f+.5f);
     return true;
 }
+// Separate file so upgrades never replace any existing shadow or material settings.
+typedef struct { unsigned magic; int lit,enabled,amount,width; unsigned rgb,reserved; } HunterLight;
+#define LIGHT_DEFAULT {0x314c4841,100,0,65,10,0xffe2a2,0}
+static HunterLight light=LIGHT_DEFAULT;
+static bool hunter_light_file(bool save){
+    unsigned h=igImFileOpen("app:/nativeNX/anime_toon/hunter_light.bin",save?"rb+":"rb");
+    if(!h)return false;
+    HunterLight disk=light;
+    bool ok=igImFileGetSize(h)==sizeof(disk);
+    if(ok && save)ok=igImFileWrite(&light,sizeof(light),1,h)==1;
+    if(ok && !save){
+        ok=igImFileRead(&disk,sizeof(disk),1,h)==1 && disk.magic==light.magic &&
+         (unsigned)disk.lit<=200 && (unsigned)disk.enabled<=1 && (unsigned)disk.amount<=150 &&
+         disk.width>=2 && disk.width<=24 && disk.rgb<=0xffffff;
+        if(ok)light=disk;
+        forge_log_trace("[Anime Toon] Lit %d%% hunter glow %d strength %d width %d",light.lit,light.enabled,light.amount,light.width);
+    }
+    igImFileClose(h);return ok;
+}
 static bool feature_panel(void)
 {
     bool changed=false;
@@ -89,6 +108,8 @@ static bool feature_panel(void)
         bool on=fx.v[SELF_ON];
         changed|=igCheckbox("启用角色自阴影",&on);
         fx.v[SELF_ON]=on;
+        changed|=igSliderInt("亮面亮度",&light.lit,0,200,"%d%%",0);
+        igTextUnformatted("只调整未被自阴影覆盖的部分，100% 保持原亮度。",0);
         SL(SELF_AMOUNT,"自阴影强度","%d%%");
         SL(SELF_SOFT,"渐变柔和度","%d%%");
         SL(SELF_GRAD,"明暗过渡","%d%%");
@@ -111,11 +132,28 @@ static bool feature_panel(void)
             changed=true;
         }
         if(igButton("重置自阴影",(struct ImVec2){0,0})){
+            light.lit=100;
             for(unsigned i=SELF_ON;i<FX_COUNT;i++)fx.v[i]=defaults.v[i];
             lights=default_lights;
             changed=true;
         }
         igTextUnformatted("跟随场景光源，可独立于卡通着色使用。",0);
+    }
+    if(igCollapsingHeader_TreeNodeFlags("人物辉光",0)){
+        bool on=light.enabled;
+        changed|=igCheckbox("启用人物辉光",&on);light.enabled=on;
+        changed|=igSliderInt("辉光强度",&light.amount,0,150,"%d%%",0);
+        changed|=igSliderInt("辉光半径",&light.width,2,24,"%d px",0);
+        float rgb[3];for(unsigned i=0;i<3;i++)rgb[i]=((light.rgb>>(8*i))&255)/255.f;
+        if(igColorEdit3("辉光颜色",rgb,0)){
+            light.rgb=0;
+            for(unsigned i=0;i<3;i++)light.rgb|=(rgb[i]<0?0u:rgb[i]>1?255u:(unsigned)(rgb[i]*255.f+.5f))<<(8*i);
+            changed=true;
+        }
+        if(igButton("重置辉光",(struct ImVec2){0,0})){
+            int lit=light.lit;light=(HunterLight)LIGHT_DEFAULT;light.lit=lit;changed=true;
+        }
+        igTextUnformatted("只沿可见猎人轮廓向外扩散。省电模式下暂停。",0);
     }
 #undef SL
     return changed;

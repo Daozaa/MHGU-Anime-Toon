@@ -10,7 +10,7 @@ static void self_shadow(uint64_t *out,unsigned *n,unsigned result,unsigned norma
 #define SH(w) emit(out,n,(w))
 #define SUN(d,i) CB(U64(0x4C98000000070000),d,0,AO_CBUF,i)
     SH(MOV(result,255)); SH(MOV(coverage,255));
-    unsigned skip=skip_if_disabled(out,n,SO_SELF,A);
+    unsigned skip=skip_if_disabled(out,n,SO_SHADOW_ACTIVE,A);
     SH(SUN(A,2)); SH(CMP(2,0,A,255));
     unsigned missing=*n; SH(NOP);
     SH(SUN(A,7)); SH(CMP(2,0,A,255));

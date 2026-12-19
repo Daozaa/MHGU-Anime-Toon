@@ -17,9 +17,10 @@ enum ShadeOption {
     SO_SELF, SO_SELF_EDGE, SO_SELF_FORM, SO_SELF_SCALE, SO_SELF_BIAS, SO_ONLY, SO_SELF_INK,
     SO_AIR=SO_SELF_INK+3, SO_AIR_START, SO_AIR_AUTO, SO_AIR_RGB,
     SO_SHADE_SPEC=SO_AIR_RGB+3, SO_SHADE_RIM, SO_SHADE_SPEC_RGB, SO_SHADE_RIM_RGB=SO_SHADE_SPEC_RGB+3,
+    SO_LIT=SO_SHADE_RIM_RGB+3,SO_SHADOW_ACTIVE,SO_GLOW,SO_RADIUS,SO_GLOW_RGB,
 };
 
-_Static_assert(SO_SHADE_RIM_RGB+2<OPTION_WORDS,"lighting parameters fit alongside ramp");
+_Static_assert(SO_GLOW_RGB+2<OPTION_WORDS,"lighting parameters fit alongside ramp");
 
 enum SceneOption {
     SC_ACTIVE=0, SC_GAIN=1, SC_BLOOM_START=2, SC_BLOOM_RESPONSE=3,
@@ -126,10 +127,12 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
 
     if(ambient_occlusion){
         self_shadow(out,n,SELF_AMOUNT_REG,NORMAL,SHADOW_COVERAGE);
+        // Preserve cast shadows and interpolate through the penumbra.
+        F(IADD(A,255,1.f)); F(SUB(B,A,SHADOW_COVERAGE)); F(KFMA(82,B,SO_LIT,A));
         if(!material && !mapped_normal){
             unsigned toon=skip_if_disabled(out,n,SO_ONLY,TEMP);
             for(unsigned c=0;c<3;c++){
-                F(IADD(A,255,1.f)); F(KFMA(c,SELF_AMOUNT_REG,SO_SELF_INK+c,A));
+                F(IADD(A,255,1.f)); F(KFMA(c,SELF_AMOUNT_REG,SO_SELF_INK+c,A)); F(MUL(c,c,82));
             }
             F(EXIT);
             finish_skip(out,*n,toon);
@@ -285,7 +288,7 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
             F(IADD(TEMP,255,1.f));
             F(KFMA(TEMP,AO_AMOUNT,SO_AO_INK+c,TEMP));
             F(MUL(c,c,TEMP));
-            F(IADD(TEMP,255,1.f)); F(KFMA(TEMP,SELF_AMOUNT_REG,SO_SELF_INK+c,TEMP));
+            F(IADD(TEMP,255,1.f)); F(KFMA(TEMP,SELF_AMOUNT_REG,SO_SELF_INK+c,TEMP)); F(MUL(TEMP,TEMP,82));
             F(MUL(c,c,TEMP));
         }
         F(FMA(c,A,B,c)); F(KFMA(c,EDGE,SO_RIM+c,c)); F(MAX(c,c,255));
