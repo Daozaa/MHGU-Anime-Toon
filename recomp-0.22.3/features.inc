@@ -176,7 +176,7 @@ static bool feature_panel(void)
             bloom_cfg=(HunterBloom)BLOOM_DEFAULT;changed=true;
         }
         igTextUnformatted("阈值越低，参与辉光的人物亮部越多。白色保留原色。",0);
-        igTextUnformatted("范围以 720p 为基准。省电模式下暂停。",0);
+        igTextUnformatted("范围以 720p 为基准。存档选择和省电模式下暂停。",0);
     }
     if(igCollapsingHeader_TreeNodeFlags("边缘辉光",0)){
         bool on=light.enabled;
@@ -192,7 +192,7 @@ static bool feature_panel(void)
         if(igButton("重置边缘辉光",(struct ImVec2){0,0})){
             int lit=light.lit;light=(HunterLight)LIGHT_DEFAULT;light.lit=lit;changed=true;
         }
-        igTextUnformatted("只沿可见猎人轮廓向外扩散。省电模式下暂停。",0);
+        igTextUnformatted("沿可见猎人轮廓扩散。存档选择和省电模式下暂停。",0);
     }
 #undef SL
     return changed;

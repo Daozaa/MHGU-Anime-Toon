@@ -261,6 +261,10 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
         for(unsigned i=0;i<program_count[SAVE_PREVIEW_FLAT];i++)
             if(programs[SAVE_PREVIEW_FLAT][i].original==s->program){preview=true;break;}
     }
+    if(preview){
+        unsigned slot=__atomic_load_n(&parameter_slot,__ATOMIC_ACQUIRE);
+        if(parameters[slot][SO_LINE_OPACITY]<=0.f) return;
+    }
     unsigned depth_slot=depth_texture_slot(s);
     if(!depth_slot || (!preview && !is_world_depth(s,scene,depth_slot))) return;
     unsigned used=mask_sampled_slots(s->program), owner=0;
@@ -495,7 +499,7 @@ static void prepare_silhouette_program(InitProgram init,SetShaders set,uintptr_t
     uintptr_t obj=(uintptr_t)composites[composite_count].object;
     uint64_t stages[]={vs[22],vs[24],(uintptr_t)f->code,(uintptr_t)f->control};
     if(init(obj,device) && set(obj,2,stages)){
-        make_bloom(composite_count,init,set,device,vs,fs,size);
+        if(grade) make_bloom(composite_count,init,set,device,vs,fs,size);
         composites[composite_count].original=original;
         composites[composite_count++].preview=menu;
     }
@@ -521,7 +525,7 @@ static void composite_silhouette(const State *s,int mode,int first,int count)
         params[MASK_INV_HEIGHT]=1.f/s->height;
         params[MASK_LINE_WIDTH]=options[SO_LINE_WIDTH];
         params[MASK_LINE_ALPHA]=visible_channels?options[SO_LINE_OPACITY]:0.f;
-        params[MASK_GLOW_ALPHA]=(visible_channels&HUNTER_MASK)?options[SO_GLOW]:0.f;
+        params[MASK_GLOW_ALPHA]=!source_preview && (visible_channels&HUNTER_MASK)?options[SO_GLOW]:0.f;
         params[MASK_GLOW_RADIUS]=options[SO_RADIUS]*s->height/720.f;
         for(unsigned c=0;c<3;c++)params[MASK_GLOW_RGB+c]=options[SO_GLOW_RGB+c];
         params[MASK_HIDDEN_ALPHA]=hidden?options[SO_HIDDEN_OPACITY]:0.f;
@@ -537,7 +541,7 @@ static void composite_silhouette(const State *s,int mode,int first,int count)
         game_texture(cmd,1,1,(s->texture_handle[0]&~U64(0xFFFFF))|HIDDEN_TEXTURE_INDEX);
         game_texture(cmd,1,2,(s->texture_handle[0]&~U64(0xFFFFF))|DEPTH_TEXTURE_INDEX);
         game_texture(cmd,1,3,(s->texture_handle[0]&~U64(0xFFFFF))|VISIBLE_TEXTURE_INDEX);
-        render_bloom(s,mode,first,count,i,params,options,color);
+        if(!source_preview) render_bloom(s,mode,first,count,i,params,options,color);
         game_bind_program(cmd,(uintptr_t)composites[i].object,3);
         game_uniform(cmd,1,AO_BIND,(uintptr_t)params,sizeof(composite_uniforms[0]));
         game_color(cmd,color);game_blend(cmd,blend);game_arrays(cmd,mode,first,count);

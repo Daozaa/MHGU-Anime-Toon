@@ -1252,7 +1252,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.14), shared normal strength %d%%", settings[TOON_normal_strength]);
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.14.1), shared normal strength %d%%", settings[TOON_normal_strength]);
 }
 
 void forge_onLoad(ForgeInfo *info)

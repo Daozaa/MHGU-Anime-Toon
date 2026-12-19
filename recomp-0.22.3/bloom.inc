@@ -97,7 +97,7 @@ static void render_bloom(const State *s,int mode,int first,int count,unsigned in
     uintptr_t cmd=s->command;
     params[B_INV_W]=1.f/bloom_width; params[B_INV_H]=1.f/bloom_height;
     // Match the factor of two used by the world grade pass (see observe_grade).
-    params[B_EXPOSURE]=source_preview?1.f:2.f;
+    params[B_EXPOSURE]=2.f;
     params[B_THRESH]=options[SO_BLOOM_THRESHOLD];
     float gap=1.f-params[B_THRESH];
     params[B_SCALE]=1.f/(gap<.05f?.05f:gap);
@@ -129,10 +129,9 @@ static void render_bloom(const State *s,int mode,int first,int count,unsigned in
     }
     game_channels(cmd,s->channel_mode);
     game_texture(cmd,1,1,sampler|HIDDEN_TEXTURE_INDEX);
-    static unsigned logged;
-    unsigned bit=source_preview?1:2;
-    if(!(logged&bit)){
-        logged|=bit;
-        forge_log_trace("[Anime Toon] Hunter Bloom composite %ux%u preview=%u",bloom_width,bloom_height,source_preview);
+    static bool logged;
+    if(!logged){
+        logged=true;
+        forge_log_trace("[Anime Toon] Hunter Bloom composite %ux%u in gameplay",bloom_width,bloom_height);
     }
 }
