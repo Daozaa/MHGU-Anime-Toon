@@ -92,7 +92,7 @@ static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant ki
     bool receiver=kind==WORLD_FLAT && options[SO_SELF]>0.f && match_sun(s);
     float *uniforms=ao_uniforms[ao_frame%128][receiver];
     uniforms[2]=0.f;
-    if(receiver)bind_sun(s,uniforms,handle);
+    if(receiver)bind_sun(s,uniforms,handle,false);
     else game_texture(s->command,1,SUN_TEXTURE,s->texture_handle[0]);
     uniforms[0]=1.f/s->width;
     uniforms[1]=1.f/s->height;

@@ -4,7 +4,7 @@ static uint64_t sample_sun(unsigned dest,unsigned x,unsigned y)
 {
     return U64(0xD840000FF0070000)|(U64(16)<<36)|(U64(2)<<50)|((uint64_t)y<<20)|(x<<8)|dest;
 }
-static void self_shadow(uint64_t *out,unsigned *n,unsigned result,unsigned normal,unsigned coverage)
+static void self_shadow(uint64_t *out,unsigned *n,unsigned result,unsigned normal,unsigned coverage,bool fabric)
 {
     enum { X=60,Y,DX,DY,U,V,A,B,D,L=70 };
 #define SH(w) emit(out,n,(w))
@@ -13,7 +13,7 @@ static void self_shadow(uint64_t *out,unsigned *n,unsigned result,unsigned norma
     unsigned skip=skip_if_disabled(out,n,SO_SHADOW_ACTIVE,A);
     SH(SUN(A,2)); SH(CMP(2,0,A,255));
     unsigned missing=*n; SH(NOP);
-    SH(SUN(A,7)); SH(CMP(2,0,A,255));
+    SH(SUN(A,7)); SH(CMP(fabric?1:2,0,A,255));
     unsigned screen=*n; SH(NOP);
     enum { POS=84, UVZ=87, FAR_UVZ=90, VALID=93 };
     for(unsigned i=0;i<3;i++) SH(IPA(POS+i,0x160+4*i));
@@ -61,22 +61,26 @@ static void self_shadow(uint64_t *out,unsigned *n,unsigned result,unsigned norma
     }
     finish_skip(out,*n,oneTap);
     SH(MUL(result,result,VALID));
-    SH(SUN(A,7)); SH(CMP(5,0,A,255));
-    unsigned done=*n; SH(NOP);
-    finish_skip(out,*n,screen);
-    SH(SUN(DX,0)); SH(SUN(DY,1));
-    SH(IPA(X,0x70)); SH(MUL(X,X,DX)); SH(IPA(Y,0x74)); SH(MUL(Y,Y,DY));
-    SH(sample_sun(result,X,Y));
-    unsigned hard=skip_if_disabled(out,n,SO_SELF_EDGE,A);
-    SH(KMUL(DX,DX,SO_SELF_EDGE)); SH(KMUL(DY,DY,SO_SELF_EDGE));
-    SH(IMUL(result,result,.40f));
-    for(unsigned i=0;i<4;i++){
-        SH(i&1?SUB(U,X,DX):ADD(U,X,DX)); SH(i&2?SUB(V,Y,DY):ADD(V,Y,DY));
-        SH(SAT(U,U)); SH(SAT(V,V)); SH(sample_sun(A,U,V));
-        SH(IMUL(A,A,.15f)); SH(ADD(result,result,A));
+    if(fabric){
+        finish_skip(out,*n,screen);
+    }else{
+        SH(SUN(A,7)); SH(CMP(5,0,A,255));
+        unsigned done=*n; SH(NOP);
+        finish_skip(out,*n,screen);
+        SH(SUN(DX,0)); SH(SUN(DY,1));
+        SH(IPA(X,0x70)); SH(MUL(X,X,DX)); SH(IPA(Y,0x74)); SH(MUL(Y,Y,DY));
+        SH(sample_sun(result,X,Y));
+        unsigned hard=skip_if_disabled(out,n,SO_SELF_EDGE,A);
+        SH(KMUL(DX,DX,SO_SELF_EDGE)); SH(KMUL(DY,DY,SO_SELF_EDGE));
+        SH(IMUL(result,result,.40f));
+        for(unsigned i=0;i<4;i++){
+            SH(i&1?SUB(U,X,DX):ADD(U,X,DX)); SH(i&2?SUB(V,Y,DY):ADD(V,Y,DY));
+            SH(SAT(U,U)); SH(SAT(V,V)); SH(sample_sun(A,U,V));
+            SH(IMUL(A,A,.15f)); SH(ADD(result,result,A));
+        }
+        finish_skip(out,*n,hard);
+        finish_skip(out,*n,done);
     }
-    finish_skip(out,*n,hard);
-    finish_skip(out,*n,done);
     SH(LOAD(A,SO_SELF_BIAS)); SH(SAT_KFMA(result,result,SO_SELF_SCALE,A));
     hermite(out,n,result,A);
     // Keep form shading and cast shadows from stacking to black.

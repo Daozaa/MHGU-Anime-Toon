@@ -273,7 +273,9 @@ static void present(uintptr_t queue,uintptr_t window,int texture)
     float *p=scene_buffers[next];
     p[SC_ACTIVE]=scene_height && (grade_observed || overlay_count)?1.f:0.f;
     if(p[SC_ACTIVE]){
-        p[SC_GAIN]=grade_observed?2.15f:1.f;
+        // GU's world material already applied a factor of 0.5. Undo it
+        // exactly, leaving intentional brightening to the lighting controls.
+        p[SC_GAIN]=grade_observed?2.f:1.f;
         p[SC_HEIGHT_INV]=1.f/scene_height;
         float reserve=0.f;
         float bloom=0.f;

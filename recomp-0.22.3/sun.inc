@@ -6,7 +6,7 @@ static struct {
     uintptr_t target,depth;
     unsigned scene,frame,width,height,slot;
     float incoming[3];
-    unsigned atlas;
+    unsigned atlas, town;
     float projection[2][16],texel[2];
 } sun;
 // The first draw using the atlas may bind an alpha-tested material at
@@ -40,8 +40,8 @@ static void observe_sun(const State *s)
         if(!(norm>.98f && norm<1.02f)) continue;
         sun.scene=active_scene();
         sun.atlas=0;
-        bool town=sun.scene && !(sun.scene&255);
-        if(town && atlas_frame==ao_frame && atlas_size==f[68] &&
+        sun.town=sun.scene && !(sun.scene&255);
+        if(atlas_frame==ao_frame && atlas_size==f[68] &&
            (s->atlas_slot[0]==atlas_slot || s->atlas_slot[1]==atlas_slot) &&
            f[69]==3.f*f[68] && f[71]>0 && f[71]*f[69]>.99f && f[71]*f[69]<1.01f){
             sun.atlas=atlas_slot;
@@ -59,15 +59,16 @@ static bool match_sun(const State *s)
     return sun.scene && sun.frame==ao_frame && sun.depth==s->depth && sun.target!=s->color_target &&
         sun.width==s->width && sun.height==s->height && sun.scene==active_scene();
 }
-static void bind_sun(const State *s,float *p,uint64_t sampler)
+static void bind_sun(const State *s,float *p,uint64_t sampler,bool transparent)
 {
     p[2]=1.f; p[6]=0.f; p[7]=0.f;
     const float *m=scene_uniform(s->camera,432);
     p[3]=p[4]=p[5]=0.f;
     if(m && m[63]==0.f && m[71]==-1.f){
         p[6]=1.f;
-        if(sun.atlas){
-            // Town equipment skips GU's blue-channel shadow resolve. Combine the
+        if(sun.atlas && (sun.town || transparent)){
+            // Transparent layers do not write the camera depth used by the
+            // blue-channel resolve. Project their own surface instead. Combine the
             // inverse camera with the two nearest light-space atlas transforms.
             for(unsigned layer=0;layer<2;layer++){
                 const float *light=sun.projection[layer];
@@ -89,11 +90,14 @@ static void bind_sun(const State *s,float *p,uint64_t sampler)
             p[3+i]=i==2?d:-d;
         }
     }
-    game_texture(s->command,1,SUN_TEXTURE,(sampler&~(uint64_t)DEPTH_TEXTURE_MASK)|(p[7]?sun.atlas:sun.slot));
+    // Without a valid atlas, only use the surface's own normal. Never project
+    // the opaque surface *behind* a translucent layer onto that layer.
+    if(transparent && !p[7])p[7]=-1.f;
+    game_texture(s->command,1,SUN_TEXTURE,(sampler&~(uint64_t)DEPTH_TEXTURE_MASK)|(p[7]>0?sun.atlas:sun.slot));
     static unsigned logged;
     if(logged!=sun.scene){
         logged=sun.scene;
-        forge_log_trace("[Anime Toon] Sun receiver %x slot %u atlas %u, light x1000 %d %d %d, view %d %d %d",logged,sun.slot,p[7]?sun.atlas:0,
+        forge_log_trace("[Anime Toon] Sun receiver %x slot %u atlas %u, light x1000 %d %d %d, view %d %d %d",logged,sun.slot,p[7]>0?sun.atlas:0,
             (int)(-1000*sun.incoming[0]),(int)(-1000*sun.incoming[1]),(int)(-1000*sun.incoming[2]),
             (int)(1000*p[3]),(int)(1000*p[4]),(int)(1000*p[5]));
     }

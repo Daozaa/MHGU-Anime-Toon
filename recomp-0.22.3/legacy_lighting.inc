@@ -75,6 +75,8 @@ static void grade_character(uint64_t *out,unsigned *n)
 #undef G
 }
 
+static void finish_color(uint64_t *out,unsigned *n,bool transparent);
+
 static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool mapped_normal,bool material)
 {
     // The stock fragment put Base Color in R0..R2 and alpha in R3. The
@@ -127,7 +129,7 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
     F(IADD(FRESNEL,255,1.f)); F(SUB(FRESNEL,FRESNEL,TEMP));
 
     if(ambient_occlusion){
-        self_shadow(out,n,SELF_AMOUNT_REG,NORMAL,SHADOW_COVERAGE);
+        self_shadow(out,n,SELF_AMOUNT_REG,NORMAL,SHADOW_COVERAGE,false);
         // Preserve cast shadows and interpolate through the penumbra.
         F(IADD(A,255,1.f)); F(SUB(B,A,SHADOW_COVERAGE)); F(KFMA(82,B,SO_LIT,A));
         if(!material && !mapped_normal){
@@ -295,6 +297,41 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
         F(FMA(c,A,B,c)); F(KFMA(c,EDGE,SO_RIM+c,c)); F(MAX(c,c,255));
     }
 
+    finish_color(out,n,false);
+#undef F
+}
+
+// Retain the original straight-alpha shader output (including R3). Unlike a
+// second multiply pass, shading before blending cannot darken the background.
+static void shade_translucent(uint64_t *out,unsigned *n,bool receiver)
+{
+#define F(w) emit(out,n,(w))
+    if(receiver){
+        enum { N=4, V=7, T=10, D=11, AMOUNT=80, COVERAGE=81 };
+        for(unsigned i=0;i<3;i++){
+            F(IPA(N+i,0x170+4*i)); F(IPA(V+i,0x160+4*i));
+        }
+        dot3(out,n,D,N,N);
+        F(IADD(T,255,1e-8f)); F(MAX(D,D,T)); F(RSQ(D,D));
+        for(unsigned i=0;i<3;i++) F(MUL(N+i,N+i,D));
+        dot3(out,n,D,N,V);
+        F(CMP(4,0,D,255));
+        for(unsigned i=0;i<3;i++) F(PRED(NEG(N+i,N+i),0));
+        self_shadow(out,n,AMOUNT,N,COVERAGE,true);
+        F(IADD(T,255,1.f)); F(SUB(D,T,COVERAGE)); F(KFMA(D,D,SO_LIT,T));
+        for(unsigned c=0;c<3;c++){
+            F(IADD(T,255,1.f)); F(KFMA(T,AMOUNT,SO_SELF_INK+c,T));
+            F(MUL(c,c,T)); F(MUL(c,c,D));
+        }
+    }
+    finish_color(out,n,true);
+#undef F
+}
+
+static void finish_color(uint64_t *out,unsigned *n,bool transparent)
+{
+    enum { LEN=10,TEMP=11,BAND_POS=24,RAMP_INDEX=25,RAMP_FRACTION=26,TINTED=31,A=35,B=36 };
+#define F(w) emit(out,n,(w))
     // Compress the highlight peak with a continuous knee. Scale all channels
     // equally to retain colored fabric and skin hue as highlights approach white.
     for(unsigned c=0;c<3;c++) F(SCENE_MUL(c,c,SC_GAIN));
@@ -309,7 +346,12 @@ static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool
     for(unsigned c=0;c<3;c++) F(MUL(c,c,TEMP));
 
     // Final creative pass, before encoding for the stock scene compositor.
-    grade_character(out,n);
+    if(transparent){
+        F(LOAD(TEMP,SO_ONLY)); F(CMP(5,0,TEMP,255));
+        unsigned ungraded=*n; F(NOP);
+        grade_character(out,n);
+        finish_skip(out,*n,ungraded);
+    }else grade_character(out,n);
 
     // Undo the observed screen overlays before the game's scene resolve.
     // The final row is duplicated so the interpolation is valid at the edge.

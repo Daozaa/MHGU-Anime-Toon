@@ -236,8 +236,11 @@ static const struct { uint64_t signature; unsigned size, atlas; } blend_layouts[
     {U64(0x03222BBF87DABA22), 512, 0}, // save preview
 };
 static Fragment blend_fragments[sizeof(blend_layouts)/sizeof(*blend_layouts)];
+static Fragment shadow_blend_fragments[PREVIEW_BLEND_LAYOUT];
+static MappedVertex blend_vertices[PROGRAMS];
+static float blend_sun[128][64] __attribute__((aligned(256)));
 static struct {
-    uintptr_t original;
+    uintptr_t original, receiver;
     unsigned layout;
     uint8_t object[192] __attribute__((aligned(16)));
 } blend_programs[PROGRAMS];
@@ -423,7 +426,7 @@ static void update_silhouette_frame(void);
 #include "silhouette.inc"
 #include "normal_maps.inc"
 
-typedef enum { TOON_LIGHT, TOON_LIGHT_AO, GRADE_ONLY, TOON_NORMAL, TOON_NORMAL_AO, MATERIAL_LIGHT, MATERIAL_LIGHT_AO, MATERIAL_NORMAL, MATERIAL_NORMAL_AO } FragmentEffect;
+typedef enum { TOON_LIGHT, TOON_LIGHT_AO, GRADE_ONLY, BLEND_WORLD, BLEND_SUN, TOON_NORMAL, TOON_NORMAL_AO, MATERIAL_LIGHT, MATERIAL_LIGHT_AO, MATERIAL_NORMAL, MATERIAL_NORMAL_AO } FragmentEffect;
 
 static int create_fragment(Fragment *fragment,const uint32_t *shader,unsigned size,FragmentEffect effect)
 {
@@ -440,6 +443,11 @@ static int create_fragment(Fragment *fragment,const uint32_t *shader,unsigned si
     while (word_offset(i)*8<cutoff) {
         uint64_t w=orig[word_offset(i++)];
         if (w==EXIT) break;
+        // The matched quest blend multiplies the screen-space shadow of
+        // the opaque background by CB9[56]. A direct atlas receiver already
+        // accounts for the light at its own depth, including without Render Fix.
+        if(effect==BLEND_SUN && size==1536 && i==80 && w==U64(0x4C68102403870404))
+            w=MOV(4,255);
         if((normal || material) && (w&U64(0xF600000000000000))==U64(0xD000000000000000) &&
            ((w>>36)&8191)==8 && ((w>>53)&15)==1){
             emit(out,&n,MOV(74,(unsigned)(w>>8)&255));
@@ -450,6 +458,7 @@ static int create_fragment(Fragment *fragment,const uint32_t *shader,unsigned si
     }
     if(orig[word_offset(i-1)]!=EXIT || ((normal || material) && !sampled)) return 0;
     if(effect==GRADE_ONLY) grade_character(out,&n);
+    else if(effect==BLEND_WORLD || effect==BLEND_SUN) shade_translucent(out,&n,effect==BLEND_SUN);
     else shade_fragment(out,&n,effect==TOON_LIGHT_AO || effect==TOON_NORMAL_AO || effect==MATERIAL_LIGHT_AO || effect==MATERIAL_NORMAL_AO,normal,material);
     return finish_shader(out,fragment->control,FS_BYTES,n,orig,ctl,size);
 }
@@ -466,7 +475,8 @@ static void prepare_blend_program(InitProgram init,SetShaders set,uintptr_t devi
     if(layout==sizeof(blend_layouts)/sizeof(*blend_layouts) || !shader_bytes(vertex))
         return;
     Fragment *replacement=&blend_fragments[layout];
-    if(!replacement->control[0x700/4] && !create_fragment(replacement,fragment,size,GRADE_ONLY))
+    if(!replacement->control[0x700/4] && !create_fragment(replacement,fragment,size,
+            layout==PREVIEW_BLEND_LAYOUT?GRADE_ONLY:BLEND_WORLD))
         return;
     uint64_t stages[]={vertex[22],vertex[24],(uintptr_t)replacement->code,(uintptr_t)replacement->control};
     unsigned slot=blend_program_count;
@@ -475,6 +485,14 @@ static void prepare_blend_program(InitProgram init,SetShaders set,uintptr_t devi
         blend_programs[slot].original=original;
         blend_programs[slot].layout=layout;
         blend_program_count++;
+        if(layout==PREVIEW_BLEND_LAYOUT) return;
+        Fragment *lit=&shadow_blend_fragments[layout];
+        MappedVertex *v=&blend_vertices[slot];
+        if(!create_vertex(v->vs,v->control,vertex,shader_bytes(vertex),false) ||
+           (!lit->control[0x700/4] && !create_fragment(lit,fragment,size,BLEND_SUN))) return;
+        uint64_t receiver[]={ (uintptr_t)v->vs,(uintptr_t)v->control,(uintptr_t)lit->code,(uintptr_t)lit->control };
+        uintptr_t object=(uintptr_t)v->object[0];
+        if(init(object,device) && set(object,2,receiver)) blend_programs[slot].receiver=object;
     }
 }
 
@@ -802,13 +820,13 @@ static void end_toon(State *s,FlatVariant kind,bool ambient_occlusion,unsigned m
     }
 }
 
-enum { GRADE_BOUND=1, GRADE_TWO_SIDED=2, GRADE_BLEND_CHANGED=4 };
+enum { GRADE_BOUND=1, GRADE_TWO_SIDED=2, GRADE_BLEND_CHANGED=4, BLEND_SCENE=8, BLEND_RECEIVER=16,
+       BLEND_STRICT_DEPTH=32 };
 
 static unsigned bind_translucent_grade(const State *s)
 {
     if(!s || !s->blend || !s->depth_test || s->colors!=1 || s->color_mask!=15 || s->stages!=3) return false;
     unsigned owners=__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE);
-    if(parameters[__atomic_load_n(&parameter_slot,__ATOMIC_ACQUIRE)][SO_ONLY])return 0;
     unsigned tags[2]={0};
     for(unsigned i=0;i<2;i++){
         unsigned slot=s->atlas_slot[i];
@@ -824,7 +842,12 @@ static unsigned bind_translucent_grade(const State *s)
         unsigned material=tags[blend_layouts[layout].atlas];
         if(!material) return false;
         const float *options=owner_parameters[group_for(material)][__atomic_load_n(&parameter_slot,__ATOMIC_ACQUIRE)];
-        if(!options[SO_GRADE_ACTIVE]) return false;
+        bool world=layout!=PREVIEW_BLEND_LAYOUT && active_scene();
+        uint32_t normal=world && blend_programs[i].receiver && options[SO_SHADOW_ACTIVE] &&
+            s->attrib_count && s->attrib_count<=16 && !(s->attrib[NORMAL_INPUT]&255) &&
+            match_sun(s)?packed_normal(s):0;
+        if(options[SO_ONLY] && !normal) return 0;
+        if(!world && (layout!=PREVIEW_BLEND_LAYOUT || !options[SO_GRADE_ACTIVE])) return 0;
         unsigned state=GRADE_BOUND;
         enum { CULL_BACK=2, BLEND_ONE=2, BLEND_SRC_ALPHA=5, BLEND_INV_SRC_ALPHA=6 };
         // When Render Fix is the inner hook, it sees the replacement shader.
@@ -844,8 +867,39 @@ static unsigned bind_translucent_grade(const State *s)
                 game_blend(s->command,blend);
                 state|=GRADE_BLEND_CHANGED;
             }
+            // The inner render fix cannot identify every substituted program.
+            // Keep its opaque depth tie policy during the temporary draw.
+            enum { LESS=2, LEQUAL=4 };
+            if(s->depth && s->depth_mode[2]==LEQUAL){
+                uint8_t depth[sizeof(s->depth_mode)];
+                copy_bytes(depth,s->depth_mode,sizeof(depth));
+                depth[2]=LESS;
+                game_depth_state(s->command,depth);
+                state|=BLEND_STRICT_DEPTH;
+            }
         }
-        game_bind_program(s->command,(uintptr_t)blend_programs[i].object,3);
+        if(world){
+            game_uniform(s->command,1,SCENE_BIND,(uintptr_t)scene_parameters(),sizeof(scene_buffers[0]));
+            state|=BLEND_SCENE;
+        }
+        if(normal){
+            uint32_t attrs[16];
+            copy_bytes(attrs,s->attrib,sizeof(attrs));
+            attrs[NORMAL_INPUT]=normal;
+            game_attrib(s->command,16,attrs);
+            float *p=blend_sun[ao_frame%128];
+            uint64_t sampler=ao_depth.handle?ao_depth.handle:s->texture_handle[blend_layouts[layout].atlas];
+            bind_sun(s,p,sampler,true);
+            game_uniform(s->command,1,AO_BIND,(uintptr_t)p,sizeof(blend_sun[0]));
+            state|=BLEND_RECEIVER;
+            static unsigned reported,atlas;
+            if(reported!=sun.scene || atlas!=(p[7]>0)){
+                reported=sun.scene; atlas=p[7]>0;
+                forge_log_trace("[Anime Toon] Translucent sun receiver %x t%u atlas=%u normal=%x",
+                                reported,layout,atlas?sun.atlas:0,normal);
+            }
+        }
+        game_bind_program(s->command,normal?blend_programs[i].receiver:(uintptr_t)blend_programs[i].object,3);
         game_uniform(s->command,1,OPTIONS_BIND,(uintptr_t)options,sizeof(parameters[0]));
         static bool logged;
         if(!logged){
@@ -871,6 +925,14 @@ static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
     draw_elements(command,draw,with_base);
     if(two_sided || (translucent_grade&GRADE_TWO_SIDED)) game_polygon(command,s->polygon);
     if(translucent_grade){
+        if(translucent_grade&BLEND_STRICT_DEPTH) game_depth_state(command,s->depth_mode);
+        if(translucent_grade&BLEND_RECEIVER){
+            game_attrib(command,s->attrib_count,s->attrib);
+            game_texture(command,1,SUN_TEXTURE,s->texture_handle[SUN_TEXTURE]);
+            game_uniform(command,1,AO_BIND,s->ao.gpu,s->ao.size);
+        }
+        if(translucent_grade&BLEND_SCENE)
+            game_uniform(command,1,SCENE_BIND,s->scene.gpu,s->scene.size);
         if(translucent_grade&GRADE_BLEND_CHANGED) game_blend(command,s->blend_mode);
         game_uniform(command,1,OPTIONS_BIND,s->options.gpu,s->options.size);
         game_bind_program(command,s->program,s->stages);
@@ -1252,7 +1314,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.14.1), shared normal strength %d%%", settings[TOON_normal_strength]);
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.15), shared normal strength %d%%", settings[TOON_normal_strength]);
 }
 
 void forge_onLoad(ForgeInfo *info)
