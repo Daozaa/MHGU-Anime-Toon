@@ -1047,14 +1047,21 @@ static void publish_settings(void)
         owner_parameters[i][next][SO_ONLY]=p[SO_ONLY];
         owner_parameters[i][next][SO_NORMAL_DEBUG]=settings[TOON_normal_debug];
     }
-    __atomic_store_n(&parameter_slot,next,__ATOMIC_RELEASE);
     unsigned owners=(settings[TOON_hunter_enabled]?PLAYER_ALBEDO:0) |
                     (settings[TOON_palico_enabled]?PALICO_ALBEDO:0) |
                     (settings[TOON_weapon_enabled]?WEAPON_ALBEDO:0);
-    unsigned hidden=PLAYER_ALBEDO | (settings[TOON_silhouette_weapon]?WEAPON_ALBEDO:0) |
-                    (settings[TOON_silhouette_palico]?PALICO_ALBEDO:0);
+    if(!(owners&PLAYER_ALBEDO)){
+        p[SO_GLOW]=0.f;
+        p[SO_BLOOM]=0.f;
+    }
+    unsigned outlined=p[SO_LINE_OPACITY]>0.f ? owners : 0;
+    if(p[SO_GLOW]>0.f || p[SO_BLOOM]>0.f) outlined|=PLAYER_ALBEDO;
+    unsigned hidden=owners & (PLAYER_ALBEDO |
+        (settings[TOON_silhouette_weapon]?WEAPON_ALBEDO:0) |
+        (settings[TOON_silhouette_palico]?PALICO_ALBEDO:0));
+    __atomic_store_n(&parameter_slot,next,__ATOMIC_RELEASE);
     __atomic_store_n(&silhouette_owners,quality!=QUALITY_LIGHT && p[SO_HIDDEN_OPACITY]>0.f?hidden:0,__ATOMIC_RELEASE);
-    __atomic_store_n(&outline_owners,(quality!=QUALITY_LIGHT && p[SO_LINE_OPACITY]>0.f?owners:0) | ((p[SO_GLOW]>0.f || p[SO_BLOOM]>0.f)?PLAYER_ALBEDO:0),__ATOMIC_RELEASE);
+    __atomic_store_n(&outline_owners,quality!=QUALITY_LIGHT?outlined:0,__ATOMIC_RELEASE);
     __atomic_store_n(&enabled_owners,(settings[TOON_shading_enabled] || p[SO_SHADOW_ACTIVE]>0.f)?owners:0,__ATOMIC_RELEASE);
 }
 
@@ -1245,7 +1252,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.13), shared normal strength %d%%", settings[TOON_normal_strength]);
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v8.14), shared normal strength %d%%", settings[TOON_normal_strength]);
 }
 
 void forge_onLoad(ForgeInfo *info)

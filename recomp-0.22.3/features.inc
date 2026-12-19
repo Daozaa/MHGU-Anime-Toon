@@ -2,7 +2,7 @@
 enum { AIR_ON, AIR_AMOUNT, AIR_START, AIR_AUTO, AIR_RGB, SELF_ON=AIR_RGB+3,
        SELF_AMOUNT, SELF_SOFT, SELF_GRAD, SELF_FORM, SELF_RGB, FX_COUNT=SELF_RGB+3 };
 typedef struct { unsigned magic; int v[FX_COUNT]; } FeatureSettings;
-#define FX_DEFAULTS { 0x38385441, {1,25,200,50,255,255,255,1,15,100,100,100,27,37,75} }
+#define FX_DEFAULTS { 0x38385441, {1,25,200,50,255,255,255,1,25,100,100,100,27,37,75} }
 static FeatureSettings fx=FX_DEFAULTS;
 static const char fx_path[]="app:/nativeNX/anime_toon/atmosphere.bin";
 static const int fx_low[]={0,0,20,0,0,0,0,0,0,0,0,0,0,0,0};
@@ -69,7 +69,7 @@ static bool feature_color(unsigned first,const char *label)
 }
 // Separate file so upgrades never replace any existing shadow or material settings.
 typedef struct { unsigned magic; int lit,enabled,amount,width; unsigned rgb,reserved; } HunterLight;
-#define LIGHT_DEFAULT {0x314c4841,100,0,65,10,0xffe2a2,0}
+#define LIGHT_DEFAULT {0x314c4841,115,0,75,12,0xffff00,0}
 static HunterLight light=LIGHT_DEFAULT;
 static bool hunter_light_file(bool save){
     unsigned h=igImFileOpen("app:/nativeNX/anime_toon/hunter_light.bin",save?"rb+":"rb");
@@ -87,7 +87,7 @@ static bool hunter_light_file(bool save){
     igImFileClose(h);return ok;
 }
 typedef struct { unsigned magic; int enabled,threshold,gain,radius; unsigned tint; } HunterBloom;
-#define BLOOM_DEFAULT {0x314d4c42,0,35,105,32,0xffffff}
+#define BLOOM_DEFAULT {0x314d4c42,1,65,175,6,0x6fbbff}
 static HunterBloom bloom_cfg=BLOOM_DEFAULT;
 static bool bloom_file(bool save){
     unsigned h=igImFileOpen("app:/nativeNX/anime_toon/bloom.bin",save?"rb+":"rb");
