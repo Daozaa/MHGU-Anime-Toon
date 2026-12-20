@@ -1,8 +1,14 @@
-# Anime Toon v8.15 · MHGU Recomp 0.22.3
+# Anime Toon v9 · MHGU Recomp 0.22.3
 
 ## 安装与更新
 
-退出游戏，备份旧版，再把 ZIP 中的 Anime_Toon 文件夹放到 mods 目录。从 v8.13、v8.14 或 v8.14.1 更新并保留个人设置时，只替换 `romfs/nativeNX/plugins/anime_toon.nro`。从更旧版本升级还需补上原先缺少的配置文件。
+退出游戏，备份旧版，再把 ZIP 中的 Anime_Toon 文件夹放到 mods 目录。从 v8.13、v8.14、v8.14.1、v8.15 或 v8.16 更新并保留个人设置时，只替换 `romfs/nativeNX/plugins/anime_toon.nro`。从更旧版本升级还需补上原先缺少的配置文件。
+
+## v9 内存调整
+
+Forge 固定占用由 67.27 MiB 降至 19.41 MiB。只在实际加载法线与材质遮罩时为对应贴图申请游戏内存，完整保留原格式、尺寸、各级 mip 和 48 MiB、64 张缓存上限。描边与辉光继续使用原有缓冲区，默认参数不变。
+
+Windows Recomp 0.22.4 可能记录单插件超过建议 5 MiB 的提示。连续换装后，缓存也可能超过游戏内存建议值 10 MiB。使用多套大型贴图时仍需给游戏留足内存，重启游戏可清空缓存。出现 `skipped, no room left in the plugin memory region` 才能确认有插件因 Forge 可用空间不足被跳过。已在 Windows 0.22.3 和 0.22.4 测试，其他移植版需支持 malloc 和 free。
 
 ## 半透明衣物与曝光
 
@@ -48,7 +54,7 @@
 
 ## 猎人衣橱
 
-支持猎人衣橱 1.1 至 1.6 内同套号不同模型的 ATN 与 ATM。缓存总上限为 48 MiB、64 张，满后新贴图可能回退为普通着色。无需额外扩容补丁。独立使用时仍按原路径读取。推荐搭配[人物渲染修复](https://github.com/Daozaa/MHGU-Character-Render-Fix) v2。
+支持猎人衣橱 1.1 至 1.7 内同套号不同模型的 ATN 与 ATM。缓存总上限为 48 MiB、64 张，满后新贴图可能回退为普通着色。无需额外扩容补丁。独立使用时仍按原路径读取。推荐搭配[人物渲染修复](https://github.com/Daozaa/MHGU-Character-Render-Fix) v2。
 
 ## 场景自阴影
 

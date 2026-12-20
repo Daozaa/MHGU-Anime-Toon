@@ -17,15 +17,22 @@ static NormalModel normal_models[NORMAL_MODELS];
 static uint8_t normal_model_index[REGISTER_SLOTS];
 static struct {
     char path[64];
-    uint64_t object[32];
+    uint64_t object[32], pool[32];
     unsigned slot;
     bool material;
 } normal_maps[NORMAL_MAPS];
 static uintptr_t normal_game_pool;
-static uint8_t normal_memory[NORMAL_STORE_BYTES] __attribute__((aligned(4096)));
-static uint64_t normal_memory_pool[32];
+extern void *malloc(unsigned);
+extern void free(void *);
+// One immutable backing per loaded texture. The total aligned size is still
+// capped at 48 MiB and the 64 descriptor slots have the same lifetimes.
+static void (*pool_defaults)(void *);
+static void (*pool_device)(void *,uintptr_t);
+static void (*pool_storage)(void *,void *,unsigned);
+static int (*pool_init)(void *,void *);
+static void (*pool_finalize)(void *);
 static unsigned normal_used, normal_end;
-static bool normal_pool_ready;
+static bool normal_api_ready;
 static void (*normal_builder_defaults)(void *);
 static void (*normal_builder_device)(void *,uintptr_t);
 static void (*normal_builder_size)(void *,int,int);
@@ -77,9 +84,9 @@ static void register_normal_model(unsigned slot,const char *base,const uint8_t *
     }
 }
 
-static bool init_normal_pool(void)
+static bool init_normal_api(void)
 {
-    if(normal_pool_ready) return true;
+    if(normal_api_ready) return true;
     if(!silhouette_proc) return false;
     uintptr_t device=silhouette_device;
 #define PROC(var,name) var=(__typeof__(var))silhouette_proc(device,"nvn" name)
@@ -91,25 +98,18 @@ static bool init_normal_pool(void)
     PROC(normal_builder_storage,"TextureBuilderSetStorage");
     PROC(normal_storage_size,"TextureBuilderGetStorageSize");
     PROC(normal_texture_init,"TextureInitialize");
-    void (*defaults)(void *);
-    void (*builder_device)(void *,uintptr_t);
-    void (*storage)(void *,void *,unsigned);
-    int (*init)(void *,void *);
-    PROC(defaults,"MemoryPoolBuilderSetDefaults");
-    PROC(builder_device,"MemoryPoolBuilderSetDevice");
-    PROC(storage,"MemoryPoolBuilderSetStorage");
-    PROC(init,"MemoryPoolInitialize");
+    PROC(pool_defaults,"MemoryPoolBuilderSetDefaults");
+    PROC(pool_device,"MemoryPoolBuilderSetDevice");
+    PROC(pool_storage,"MemoryPoolBuilderSetStorage");
+    PROC(pool_init,"MemoryPoolInitialize");
+    PROC(pool_finalize,"MemoryPoolFinalize");
 #undef PROC
     if(!normal_builder_defaults || !normal_builder_device || !normal_builder_size || !normal_builder_levels ||
        !normal_builder_format || !normal_builder_storage || !normal_storage_size || !normal_texture_init ||
-       !defaults || !builder_device || !storage || !init)
+       !pool_defaults || !pool_device || !pool_storage || !pool_init)
         return false;
-    uint64_t builder[16]={0};
-    defaults(builder);
-    builder_device(builder,device);
-    storage(builder,normal_memory,sizeof(normal_memory));
-    normal_pool_ready=init(normal_memory_pool,builder)!=0;
-    return normal_pool_ready;
+    normal_api_ready=true;
+    return true;
 }
 
 static unsigned reserve_normal_slot(uintptr_t texture)
@@ -141,10 +141,28 @@ static bool valid_normal_header(const NormalHeader *header,uint64_t file_size,bo
        (w&(w-1)) || (h&(h-1))) return false;
     unsigned max_levels=32u-(unsigned)__builtin_clz(w|h);
     return header->levels && header->levels<=max_levels && header->bytes &&
-           header->bytes<=sizeof(normal_memory)-normal_end &&
+           header->bytes<=NORMAL_STORE_BYTES-normal_end &&
            file_size==sizeof(*header)+(uint64_t)header->bytes;
 }
 
+static bool read_map(unsigned file, uint8_t *dst,unsigned size)
+{
+    // ImGui file I/O from the render callback needs a plugin-owned destination.
+    // Use bounded staging for all map sizes, preserving the swizzled mip chain.
+    static uint32_t stage[32768];
+    while(size){
+        unsigned n=size>sizeof(stage)?sizeof(stage):size;
+        if(igImFileRead(stage,n,1,file)!=1) {
+            forge_log_trace("[Anime Toon] Read failure remaining=%u",size);
+            return false;
+        }
+        for(unsigned i=0;i<n/4;i++) ((uint32_t *)dst)[i]=stage[i];
+        for(unsigned i=n&~3u;i<n;i++) dst[i]=((uint8_t *)stage)[i];
+        size-=n;
+        dst+=n;
+    }
+    return true;
+}
 #include "wardrobe.inc"
 static unsigned load_model_map(const char *name,bool material)
 {
@@ -158,34 +176,55 @@ static unsigned load_model_map(const char *name,bool material)
     if(!file) return 0;
     NormalHeader h;
     unsigned slot=0;
-    if(igImFileRead(&h,sizeof(h),1,file)==1 && valid_normal_header(&h,igImFileGetSize(file),material) && init_normal_pool()){
+    if(igImFileRead(&h,sizeof(h),1,file)==1 && valid_normal_header(&h,igImFileGetSize(file),material) && init_normal_api()){
         uint64_t builder[32]={0};
         normal_builder_defaults(builder);
         normal_builder_device(builder,silhouette_device);
         normal_builder_size(builder,h.width,h.height);
         normal_builder_format(builder,material?0x25:0x4B); // RGBA8 or BC5 UNORM.
         normal_builder_levels(builder,h.levels);
-        if(h.bytes==normal_storage_size(builder) &&
-           igImFileRead(normal_memory+normal_end,h.bytes,1,file)==1){
-            normal_builder_storage(builder,normal_memory_pool,normal_end);
-            if(normal_texture_init(normal_maps[normal_used].object,builder)){
-                slot=reserve_normal_slot((uintptr_t)normal_maps[normal_used].object);
-                if(!slot){
-                    void (*finalize)(void *)=(void *)silhouette_proc(silhouette_device,"nvnTextureFinalize");
-                    if(finalize) finalize(normal_maps[normal_used].object);
-                    igImFileClose(file);
-                    return 0;
-                }
-                normal_maps[normal_used].slot=slot;
-                normal_maps[normal_used].material=material;
-                char *dest=normal_maps[normal_used].path;
-                while(*key) *dest++=*key++;
-                *dest=0;
-                normal_used++;
-                normal_end=(normal_end+h.bytes+4095)&~4095u;
-                forge_log_trace("[Anime Toon] Loaded %s %s (%ux%u, %u mips, game descriptor %u)",
-                                material?"material mask":"BC5 normal map",path,h.width,h.height,h.levels,slot);
+        if(h.bytes==normal_storage_size(builder)){
+            unsigned bytes=(h.bytes+4095)&~4095u;
+            void *raw=malloc(bytes+4095);
+            if(!raw) {
+                forge_log_trace("[Anime Toon] Map allocation failed bytes=%u",bytes);
+                igImFileClose(file);
+                return 0;
             }
+            void *data=(void *)(((uintptr_t)raw+4095u)&~4095u);
+            uint64_t mb[16]={0};
+            uint64_t *pool=normal_maps[normal_used].pool;
+            pool_defaults(mb);
+            pool_device(mb,silhouette_device);
+            pool_storage(mb,data,bytes);
+            if(!read_map(file,data,h.bytes) || !pool_init(pool,mb)){
+                free(raw);
+                igImFileClose(file);
+                return 0;
+            }
+            normal_builder_storage(builder,pool,0);
+            void *object=normal_maps[normal_used].object;
+            bool created=normal_texture_init(object,builder)!=0;
+            if(created) slot=reserve_normal_slot((uintptr_t)object);
+            if(!slot){
+                void (*finish)(void *)=(void *)silhouette_proc(silhouette_device,"nvnTextureFinalize");
+                if(created && finish) finish(object);
+                if((!created || finish) && pool_finalize){
+                    pool_finalize(pool);
+                    free(raw);
+                }
+                igImFileClose(file);
+                return 0;
+            }
+            normal_maps[normal_used].slot=slot;
+            normal_maps[normal_used].material=material;
+            char *dest=normal_maps[normal_used].path;
+            while(*key) *dest++=*key++;
+            *dest=0;
+            normal_used++;
+            normal_end+=bytes;
+            forge_log_trace("[Anime Toon] Loaded %s %s (%ux%u, %u mips, game descriptor %u) map bytes=%u",
+                            material?"material mask":"BC5 normal map",path,h.width,h.height,h.levels,slot,normal_end);
         }
     }
     igImFileClose(file);
