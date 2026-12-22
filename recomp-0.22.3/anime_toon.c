@@ -31,7 +31,6 @@ extern unsigned igImFileOpen(const char *, const char *);
 extern bool igImFileClose(unsigned);
 extern uint64_t igImFileGetSize(unsigned);
 extern uint64_t igImFileRead(void *, uint64_t, uint64_t, unsigned);
-extern uint64_t igImFileWrite(const void *, uint64_t, uint64_t, unsigned);
 extern bool igCollapsingHeader_TreeNodeFlags(const char *, int);
 extern bool igSliderInt(const char *, int *, int, int, const char *, int);
 extern bool igCheckbox(const char *, bool *);
@@ -60,6 +59,8 @@ enum {
     OPTION_WORDS=256, RAMP_SAMPLES=33, RAMP_WORD=64, SCENE_WORDS=192,
 };
 
+extern void *malloc(unsigned);
+extern void free(void *);
 static uintptr_t main_text;
 static LoadMaterial game_load_material;
 static Recording game_begin;
@@ -212,12 +213,12 @@ typedef struct {
     uint8_t material_object[2][2][192] __attribute__((aligned(16)));
     uint8_t object[192] __attribute__((aligned(16)));
     uint8_t ao_object[192] __attribute__((aligned(16)));
-    uint64_t vs[VS_BYTES/8] __attribute__((aligned(256)));
+    uint64_t *vs;
     uint32_t vs_ctl[CONTROL_BYTES/4];
 } Program;
 typedef struct {
     uint8_t object[2][192] __attribute__((aligned(16)));
-    uint64_t vs[VS_BYTES/8] __attribute__((aligned(256)));
+    uint64_t *vs;
     uint32_t control[CONTROL_BYTES/4];
 } MappedVertex;
 static MappedVertex mapped_vertices[FLAT_VARIANTS][PROGRAMS];
@@ -250,7 +251,13 @@ static void copy_bytes(void *out, const void *in, unsigned count)
 {
     uint8_t *to=out;
     const uint8_t *from=in;
-    for (unsigned i=0;i<count;i++) to[i]=from[i];
+    if(count>=16 && !(((uintptr_t)out|(uintptr_t)in)&3)){
+        while(count>=4){
+            *(uint32_t *)to=*(const uint32_t *)from;
+            to+=4; from+=4; count-=4;
+        }
+    }
+    for(unsigned i=0;i<count;i++)to[i]=from[i];
 }
 
 static void emit(uint64_t *out,unsigned *index, uint64_t value)
@@ -332,7 +339,7 @@ static void offset_view_sample(uint64_t *out,unsigned *n,const uint64_t *code,
     }
 }
 
-static int create_vertex(uint64_t *out, uint32_t *control,const uint32_t *shader, unsigned size,bool mapped)
+static int build_vertex(uint64_t *out, uint32_t *control,const uint32_t *shader, unsigned size,bool mapped)
 {
     const uint64_t *code=(const void *)(uintptr_t)shader[22];
     const uint32_t *ctl=(const void *)(uintptr_t)shader[24];
@@ -416,6 +423,37 @@ static int create_vertex(uint64_t *out, uint32_t *control,const uint32_t *shader
     return finish_shader(out,control,VS_BYTES,n,code,ctl,size);
 }
 
+// Keep each generated vertex shader immutable, but reserve space only for
+// its code and constants. Control blocks and program identities stay distinct.
+// A different shader package may exceed the common arena without losing slots.
+static uint8_t vertex_code[576*1024] __attribute__((aligned(256)));
+static unsigned vertex_used,vertex_overflow;
+static int create_vertex(uint64_t **dest,uint32_t *control,const uint32_t *shader,unsigned size,bool mapped)
+{
+    static uint64_t scratch[VS_BYTES/8] __attribute__((aligned(256)));
+    if(!build_vertex(scratch,control,shader,size,mapped)){
+        for(unsigned i=0;i<VS_BYTES/8;i++)scratch[i]=0;
+        return 0;
+    }
+    unsigned end=control[0x700/4],payload=control[0x6fc/4];
+    unsigned bytes=(end+payload+255)&~255u;
+    uint8_t *code;
+    if(bytes<=sizeof(vertex_code)-vertex_used){
+        code=vertex_code+vertex_used;
+        vertex_used+=bytes;
+    }else{
+        void *allocation=malloc(bytes+255);
+        if(!allocation)return 0;
+        code=(uint8_t *)(((uintptr_t)allocation+255)&~(uintptr_t)255);
+        vertex_overflow+=bytes+255;
+    }
+    copy_bytes(code,scratch,end+payload);
+    *dest=(uint64_t *)code;
+    // Leave the padding of the next shorter program as zeroes.
+    for(unsigned i=0;i<bytes/8;i++)scratch[i]=0;
+    return 1;
+}
+
 #include "features.inc"
 #include "legacy_lighting.inc"
 #include "two_sided.inc"
@@ -488,7 +526,7 @@ static void prepare_blend_program(InitProgram init,SetShaders set,uintptr_t devi
         if(layout==PREVIEW_BLEND_LAYOUT) return;
         Fragment *lit=&shadow_blend_fragments[layout];
         MappedVertex *v=&blend_vertices[slot];
-        if(!create_vertex(v->vs,v->control,vertex,shader_bytes(vertex),false) ||
+        if(!create_vertex(&v->vs,v->control,vertex,shader_bytes(vertex),false) ||
            (!lit->control[0x700/4] && !create_fragment(lit,fragment,size,BLEND_SUN))) return;
         uint64_t receiver[]={ (uintptr_t)v->vs,(uintptr_t)v->control,(uintptr_t)lit->code,(uintptr_t)lit->control };
         uintptr_t object=(uintptr_t)v->object[0];
@@ -506,7 +544,12 @@ static void prepare_programs(InitProgram init,SetShaders set)
     unsigned count=package[27]>>16;
     if(!count || count>16384 || package[35]<44+(4106+count*18)*4) return;
     const uint32_t *pair=(const uint32_t *)(uintptr_t)package[36]+4106;
-    mask_shader_pairs=pair; mask_shader_pair_count=count;
+    unsigned capacity=256;
+    while(capacity<count+count/4+1)capacity*=2;
+    mask_limit=capacity-1;
+    mask_slots=malloc(capacity*sizeof(*mask_slots));
+    if(mask_slots)for(unsigned i=0;i<capacity;i++)mask_slots[i].program=0;
+    else forge_log_trace("[Anime Toon] Limited contour lookup: flat models only");
     unsigned candidates=0, rejected=0, ambient_programs[FLAT_VARIANTS]={0}, mapped_count[FLAT_VARIANTS]={0};
     for(unsigned i=0;i<count;i++,pair+=18){
         const uint32_t *vertex=(const void *)(uintptr_t)pair[8];
@@ -516,6 +559,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
         register_scene_program((uintptr_t)(original+2),fragment);
         int size=shader_bytes(fragment);
         if(!size) continue;
+        index_mask_program((uintptr_t)(original+2),fragment,(unsigned)size);
         prepare_air(init,set,graphics[36],vertex,fragment,size,(uintptr_t)(original+2));
         prepare_silhouette_program(init,set,graphics[36],vertex,fragment,size,(uintptr_t)(original+2));
         register_depth_copy((uintptr_t)(original+2),fragment,(unsigned)size);
@@ -529,7 +573,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
         if(used==PROGRAMS) continue;
         int vs_size=shader_bytes(vertex);
         Program *entry=&programs[kind][used];
-        if(!vs_size || !create_vertex(entry->vs,entry->vs_ctl,vertex,(unsigned)vs_size,false)) {rejected++;continue;}
+        if(!vs_size || !create_vertex(&entry->vs,entry->vs_ctl,vertex,(unsigned)vs_size,false)) {rejected++;continue;}
         Fragment *replacement=&fragments[kind];
         if(!replacement->control[0x700/4] && !create_fragment(replacement,fragment,(unsigned)size,TOON_LIGHT)) continue;
         uint64_t stages[4]={(uintptr_t)entry->vs,(uintptr_t)entry->vs_ctl,
@@ -558,7 +602,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
                 uintptr_t id=(uintptr_t)entry->material_object[0][ao];
                 if(init(id,graphics[36]) && set(id,2,stages)) entry->material_program[0][ao]=id;
             }
-            if(!create_vertex(mapped->vs,mapped->control,vertex,(unsigned)vs_size,true)) continue;
+            if(!create_vertex(&mapped->vs,mapped->control,vertex,(unsigned)vs_size,true)) continue;
             stages[0]=(uintptr_t)mapped->vs;
             stages[1]=(uintptr_t)mapped->control;
             for(unsigned ao=0;ao<2;ao++){
@@ -582,6 +626,18 @@ static void prepare_programs(InitProgram init,SetShaders set)
             }
         }
     }
+    for(unsigned k=0;k<FLAT_VARIANTS;k++){
+        for(unsigned i=0;i<program_count[k];i++){
+            struct MaskSlots *record=lookup_program(programs[k][i].original);
+            if(record && !record->flat[k])record->flat[k]=i+1;
+        }
+    }
+    for(unsigned i=0;i<blend_program_count;i++){
+        struct MaskSlots *record=lookup_program(blend_programs[i].original);
+        if(record && !record->blend)record->blend=i+1;
+    }
+    forge_log_trace("[Anime Toon] Vertex code: %u bytes packed, %u overflow, %u program lookup",
+                    vertex_used,vertex_overflow,mask_slots?capacity*sizeof(*mask_slots):0);
     forge_log_trace("[Anime Toon] Prepared %u world and %u save-preview shaders, %u scene passes (%u unmatched of %u flat layouts)",
                     program_count[WORLD_FLAT],program_count[SAVE_PREVIEW_FLAT],scene_program_count,rejected,candidates);
     forge_log_trace("[Anime Toon] Prepared %u world AO, %u save-preview AO and %u translucent grade shaders",
@@ -593,7 +649,10 @@ static void prepare_programs(InitProgram init,SetShaders set)
 static void begin(uintptr_t command)
 {
     State *s=state_for(command);
-    if(s){ for(unsigned i=0;i<sizeof(*s);i++) ((uint8_t*)s)[i]=0; s->command=command; }
+    if(s){
+        for(unsigned i=0;i<sizeof(*s)/4;i++)((uint32_t *)s)[i]=0;
+        s->command=command;
+    }
     game_begin(command);
 }
 
@@ -703,13 +762,10 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     unsigned owner=player_texture[slot] & __atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE);
     if(!owner) return FLAT_VARIANTS;
     FlatVariant kind=WORLD_FLAT;
-    const Program *replacement=0;
-    for(unsigned i=0;i<program_count[WORLD_FLAT];i++)
-        if(programs[WORLD_FLAT][i].original==s->program){replacement=&programs[WORLD_FLAT][i]; break;}
+    const Program *replacement=flat_program(s->program,kind);
     if(!replacement && (owner&TWO_SIDED_OWNERS) && !active_scene()){
         kind=SAVE_PREVIEW_FLAT;
-        for(unsigned i=0;i<program_count[kind];i++)
-            if(programs[kind][i].original==s->program){replacement=&programs[kind][i]; break;}
+        replacement=flat_program(s->program,kind);
     }
     uint32_t normal=replacement?packed_normal(s):0;
     if(!normal) return FLAT_VARIANTS;
@@ -836,8 +892,16 @@ static unsigned bind_translucent_grade(const State *s)
     }
     if(!(tags[0]|tags[1])) return false;
 
-    for(unsigned i=0;i<blend_program_count;i++){
-        if(blend_programs[i].original!=s->program) continue;
+    unsigned i=0;
+    if(mask_slots){
+        const struct MaskSlots *record=lookup_program(s->program);
+        if(!record || !record->blend)return false;
+        i=record->blend-1;
+    }else{
+        while(i<blend_program_count && blend_programs[i].original!=s->program)i++;
+        if(i==blend_program_count)return false;
+    }
+    {
         unsigned layout=blend_programs[i].layout;
         unsigned material=tags[blend_layouts[layout].atlas];
         if(!material) return false;
@@ -908,7 +972,6 @@ static unsigned bind_translucent_grade(const State *s)
         }
         return state;
     }
-    return false;
 }
 
 static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
@@ -1048,7 +1111,7 @@ static void make_parameters(float *p,const int32_t *settings,int quality_global,
     p[SO_AIR_START]=fx.v[AIR_START];
     p[SO_LIT]=fx.v[SELF_ON]?(light.lit-100)*.01f:0.f;
     p[SO_SHADOW_ACTIVE]=fx.v[SELF_ON] && (fx.v[SELF_AMOUNT] || light.lit!=100);
-    p[SO_BLOOM]=bloom_cfg.enabled && quality!=QUALITY_LIGHT && bloom_cfg.threshold<100 ? bloom_cfg.gain*.01f:0.f;
+    p[SO_BLOOM]=fx.v[SELF_ON] && quality!=QUALITY_LIGHT && bloom_cfg.threshold<100 ? bloom_cfg.gain*.01f:0.f;
     p[SO_BLOOM_THRESHOLD]=bloom_cfg.threshold*.01f;
     p[SO_BLOOM_RANGE]=bloom_cfg.radius;
     for(unsigned i=0;i<3;i++)p[SO_BLOOM_TINT+i]=((bloom_cfg.tint>>(8*i))&255)/255.f;
@@ -1225,8 +1288,9 @@ static bool profile_field(unsigned i)
     return (i<TOON_weapon_enabled && i!=TOON_hunter_enabled && i!=TOON_palico_enabled) || i==TOON_normal_strength;
 }
 
-static void read_profiles(void)
+static void init_profiles(void)
 {
+    profiles.initialized=profiles.independent=0;
     profiles.magic=0x31505441; // ATP1
     profiles.masks=1;
     profiles.polish[0]=100;
@@ -1235,6 +1299,11 @@ static void read_profiles(void)
         copy_bytes(profiles.values[i],settings,sizeof(settings));
         copy_bytes(profiles.response[i],defaults_mask[i],sizeof(defaults_mask[i]));
     }
+}
+
+static void read_profiles(void)
+{
+    init_profiles();
     unsigned handle=igImFileOpen(profiles_path,"rb");
     if(!handle) return;
     Profiles disk;
@@ -1251,34 +1320,7 @@ static void read_profiles(void)
     copy_bytes(&profiles,&disk,sizeof(disk));
 }
 
-static bool save_profiles(void)
-{
-    unsigned handle=igImFileOpen(profiles_path,"rb+");
-    if(!handle) return false;
-    bool ok=igImFileGetSize(handle)==sizeof(profiles) && igImFileWrite(&profiles,sizeof(profiles),1,handle)==1;
-    return igImFileClose(handle) && ok;
-}
-
-static void save_settings(void)
-{
-    unsigned handle=igImFileOpen(settings_path,"rb+");
-    save_status=-1;
-    if(!handle) return;
-    ExtendedSettingsFile file={.settings.magic=AOCA};
-    uint64_t size=igImFileGetSize(handle);
-    // The Forge write is in place. Keep a legacy extended file's size and clear its retired fields.
-    unsigned bytes=size==sizeof(file)?sizeof(file):sizeof(file.settings);
-    bool correct=valid_settings_size(size);
-    for(unsigned i=0;i<TOON_COUNT;i++) file.settings.values[i]=settings[i];
-    bool written=correct && igImFileWrite(&file,bytes,1,handle)==1;
-    bool closed=igImFileClose(handle);
-    bool saved=save_profiles();
-    saved=feature_file(true) && saved;
-    saved=shadow_lights_file(true) && saved;
-    saved=hunter_light_file(true) && saved;
-    saved=bloom_file(true) && saved;
-    if(closed && written && saved) save_status=1;
-}
+#include "presets.inc"
 
 #define SLOTS(X) \
     X(0x191F870,game_register_texture,reg_texture) X(0x191F874,game_register_image,reg_image) \
@@ -1314,7 +1356,7 @@ static void install(void)
     hook_texture_pool();
     detect_render_fix();
     ready=1;
-    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v9), shared normal strength %d%%", settings[TOON_normal_strength]);
+    forge_log_trace("[Anime Toon] Forge-only rendering is ready (v9.3.1), normal=%d shadow=%d bloom=%d edge=%d outline=%d", settings[TOON_normal_strength],fx.v[SELF_ON],bloom_cfg.enabled,light.enabled,settings[TOON_outline]);
 }
 
 void forge_onLoad(ForgeInfo *info)
@@ -1329,11 +1371,13 @@ void forge_onInit(void)
     for(unsigned i=0;i<TOON_COUNT;i++) settings[i]=toon_defaults[i];
     read_settings();
     read_profiles();
-    feature_file(false);
-    shadow_lights_file(false);
-    hunter_light_file(false);
-    bloom_file(false);
+    feature_file();
+    shadow_lights_file();
+    hunter_light_file();
+    bloom_file();
+    set_shadow_group(fx.v[SELF_ON]);
     read_custom_ramp();
+    restore_settings();
     publish_settings();
 }
 
@@ -1342,223 +1386,12 @@ void forge_onUpdate(float dt)
     (void)dt;
     static unsigned once;
     if(!once){once=1;install();}
-    if(dirty_frames && !--dirty_frames) save_settings();
+    static unsigned retry;
+    if(!storage_ready && !(retry++ % 60))restore_settings();
+    if(dirty_frames && !--dirty_frames){
+        if(!save_settings())dirty_frames=180;
+        else preset_result=0;
+    }
 }
 
-static bool slider(unsigned field,const char *format)
-{
-    int32_t *values=editing && profile_field(field)?profiles.values[editing-1]:settings;
-    return igSliderInt(controls[field].label,&values[field],controls[field].low,controls[field].high,format,0);
-}
-
-static bool edit_color(const char *label,unsigned first)
-{
-    float color[3];
-    for(unsigned i=0;i<3;i++) color[i]=settings[first+i]/255.f;
-    if(!igColorEdit3(label,color,0)) return false;
-    for(unsigned i=0;i<3;i++) settings[first+i]=(int)(scene_clamp(color[i],0.f,1.f)*255.f+0.5f);
-    return true;
-}
-
-void forge_onImGuiRender(void)
-{
-    enum { DEFAULT_OPEN=1<<5 };
-    if(!igCollapsingHeader_TreeNodeFlags("Anime Toon##AnimeToon",0)){
-        if(mask_preview){mask_preview=0; publish_settings();}
-        return;
-    }
-    if(!ready) {igTextUnformatted("卡通着色器未载入，请检查 Recomp 版本及日志",0);return;}
-    bool hunter=settings[TOON_hunter_enabled]!=0, palico=settings[TOON_palico_enabled]!=0;
-    bool changed=igCheckbox(controls[TOON_hunter_enabled].label,&hunter);
-    igSameLine(0,10);
-    changed|=igCheckbox(controls[TOON_palico_enabled].label,&palico);
-    igSameLine(0,10);
-    bool weapon=settings[TOON_weapon_enabled]!=0;
-    changed|=igCheckbox(controls[TOON_weapon_enabled].label,&weapon);
-    settings[TOON_weapon_enabled]=weapon;
-    settings[TOON_hunter_enabled]=hunter;
-    settings[TOON_palico_enabled]=palico;
-    changed|=feature_panel();
-    igCombo_Str("调节对象",&editing,"共用参数\0猎人\0武器\0随从猫\0",4);
-    bool edit_profile=true;
-    int32_t *values=editing?profiles.values[editing-1]:settings;
-    if(editing){
-        unsigned bit=1u<<(editing-1);
-        bool independent=(profiles.independent&bit)!=0;
-        if(igCheckbox("独立着色",&independent)){
-            if(independent && !(profiles.initialized&bit)){
-                copy_bytes(values,settings,sizeof(settings));
-                profiles.polish[editing]=profiles.polish[0];
-                profiles.initialized|=bit;
-            }
-            if(independent) profiles.independent|=bit;
-            else profiles.independent&=~bit;
-            changed=true;
-        }
-        igSameLine(0,10);
-        if(igButton("复制共用参数",(struct ImVec2){0,0})){
-            copy_bytes(values,settings,sizeof(settings));
-            profiles.polish[editing]=profiles.polish[0];
-            profiles.initialized|=bit;
-            profiles.independent|=bit;
-            independent=true; changed=true;
-        }
-        edit_profile=independent;
-        if(!independent) igTextUnformatted("跟随共用参数，勾选后可单独调整",0);
-    }
-    const int32_t *preset=0;
-    if(edit_profile){
-        if(igButton("卡通",(struct ImVec2){0,0})) preset=toon_defaults;
-        igSameLine(0,10);
-        if(igButton("写实",(struct ImVec2){0,0})) preset=realistic_preset;
-        igSameLine(0,10);
-        if(igButton("写实2",(struct ImVec2){0,0})) preset=realistic2_preset;
-    }
-    if(preset){
-        if(editing){
-            for(unsigned i=0;i<TOON_COUNT;i++) if(profile_field(i) && (preset!=realistic_preset || i!=TOON_normal_strength)) values[i]=preset[i];
-        }else if(preset==realistic2_preset){
-            for(unsigned i=0;i<TOON_quality;i++) settings[i]=preset[i];
-        }else{
-            for(unsigned i=0;i<TOON_outline;i++)
-                if(i!=TOON_hunter_enabled && i!=TOON_palico_enabled && i!=TOON_weapon_enabled)
-                    settings[i]=preset[i];
-            settings[TOON_outline]=preset[TOON_outline];
-            if(preset==toon_defaults){
-                for(unsigned i=TOON_line_width;i<=TOON_line_blue;i++) settings[i]=preset[i];
-                settings[TOON_normal_strength]=preset[TOON_normal_strength];
-            }
-        }
-        changed=true;
-    }
-    changed|=igCombo_Str(controls[TOON_quality].label,&settings[TOON_quality],
-                        "完整\0均衡\0省电\0",3);
-    if(settings[TOON_quality]==QUALITY_LIGHT)
-        igTextUnformatted("省电模式暂停两种描边，自阴影使用单次采样。",0);
-    bool shading=settings[TOON_shading_enabled]!=0;
-    changed|=igCheckbox(controls[TOON_shading_enabled].label,&shading);
-    settings[TOON_shading_enabled]=shading;
-    if(edit_profile)
-        changed|=igSliderInt("光影细化",&profiles.polish[editing],0,100,"%d%%",0);
-    if(igCollapsingHeader_TreeNodeFlags("遮挡剪影##AnimeToon",0)){
-        bool silhouette=settings[TOON_silhouette]!=0;
-        changed|=igCheckbox(controls[TOON_silhouette].label,&silhouette);
-        settings[TOON_silhouette]=silhouette;
-        bool weapon_shadow=settings[TOON_silhouette_weapon]!=0;
-        changed|=igCheckbox(controls[TOON_silhouette_weapon].label,&weapon_shadow);
-        settings[TOON_silhouette_weapon]=weapon_shadow;
-        igSameLine(0,10);
-        bool palico_shadow=settings[TOON_silhouette_palico]!=0;
-        changed|=igCheckbox(controls[TOON_silhouette_palico].label,&palico_shadow);
-        settings[TOON_silhouette_palico]=palico_shadow;
-        changed|=slider(TOON_silhouette_width,"%d px");
-        changed|=slider(TOON_silhouette_opacity,"%d%%");
-        changed|=edit_color("剪影颜色",TOON_silhouette_red);
-        unsigned status=__atomic_load_n(&contour_status,__ATOMIC_ACQUIRE);
-        igTextUnformatted(!silhouette?"剪影已关闭":
-            settings[TOON_quality]==QUALITY_LIGHT?"省电模式已暂停剪影":
-            !settings[TOON_silhouette_opacity]?"不透明度为零，剪影不可见":
-            !(status&OBS_FIELD)?"等待进入任务":
-            !(status&OBS_MONSTERS)?"等待怪物入镜":
-            !(status&OBS_HUNTER)?"等待猎人模型":
-            !(status&OBS_COMPOSITE)?"等待画面合成":
-            (status&MASK_MONSTER_OWNER)?"已检测到大型怪物，遮挡时显示剪影":
-            "已检测到小型怪物，遮挡时显示剪影",0);
-    }
-    if(igCollapsingHeader_TreeNodeFlags("模型描边##AnimeToon",0)){
-        bool outline=settings[TOON_outline]!=0;
-        changed|=igCheckbox(controls[TOON_outline].label,&outline);
-        settings[TOON_outline]=outline;
-        changed|=slider(TOON_line_width,"%d px");
-        changed|=slider(TOON_line_opacity,"%d%%");
-        changed|=edit_color("线条颜色",TOON_line_red);
-    }
-    if(igCollapsingHeader_TreeNodeFlags("材质遮罩 · 全局##AnimeToon",0)){
-        bool enabled=profiles.masks!=0;
-        changed|=igCheckbox("使用模型遮罩",&enabled);
-        profiles.masks=enabled;
-        if(enabled){
-            bool debug=mask_preview!=0;
-            igSameLine(0,10);
-            changed|=igCheckbox("预览分区",&debug);
-            mask_preview=debug;
-            static int channel;
-            igCombo_Str("材质分区",&channel,"皮肤 · 红通道\0头发 · 绿通道\0金属 · 蓝通道\0",3);
-            int32_t *r=profiles.response[channel];
-            changed|=igSliderInt("高光倍率",r,0,250,"%d%%",0);
-            changed|=igSliderInt("边缘光倍率",r+1,0,250,"%d%%",0);
-            changed|=igSliderInt("暗面提亮",r+2,0,100,"%d%%",0);
-            if(igButton("重置此分区",(struct ImVec2){0,0})){
-                copy_bytes(r,defaults_mask[channel],sizeof(defaults_mask[0]));
-                changed=true;
-            }
-            unsigned seen=__atomic_load_n(&active_masks,__ATOMIC_ACQUIRE);
-            if(!seen) igTextUnformatted("当前未绘制带 .atm 遮罩的模型",0);
-            else {
-                igTextUnformatted("正在使用遮罩",0);
-                if(seen&PLAYER_ALBEDO){igSameLine(0,8);igTextUnformatted("猎人",0);}
-                if(seen&WEAPON_ALBEDO){igSameLine(0,8);igTextUnformatted("武器",0);}
-                if(seen&PALICO_ALBEDO){igSameLine(0,8);igTextUnformatted("随从猫",0);}
-            }
-        }else mask_preview=0;
-    }else if(mask_preview){
-        mask_preview=0;
-        changed=true;
-    }
-    if(edit_profile){
-        if(igCollapsingHeader_TreeNodeFlags("整体调色##AnimeToon",DEFAULT_OPEN)){
-            changed|=slider(TOON_hue,"%+d°");
-            changed|=slider(TOON_saturation,"%d%%");
-            changed|=slider(TOON_brightness,"%+d%%");
-            changed|=slider(TOON_contrast,"%d%%");
-            changed|=slider(TOON_gamma,"%d%%");
-            if(igButton("重置调色",(struct ImVec2){0,0})){
-                values[TOON_saturation]=toon_defaults[TOON_saturation];
-                for(unsigned i=TOON_hue;i<=TOON_brightness;i++) values[i]=toon_defaults[i];
-                changed=true;
-            }
-        }
-        if(igCollapsingHeader_TreeNodeFlags("环境光遮蔽##AnimeToon",0)){
-            changed|=slider(TOON_ao,"%d%%");
-            changed|=slider(TOON_ao_radius,"%d");
-            float color[3];
-            for(unsigned c=0;c<3;c++) color[c]=values[TOON_ao_red+c]/255.f;
-            if(igColorEdit3("遮蔽颜色",color,0)){
-                for(unsigned c=0;c<3;c++)
-                    values[TOON_ao_red+c]=(int)(scene_clamp(color[c],0.f,1.f)*255.f+0.5f);
-                changed=true;
-            }
-        }
-        if(igCollapsingHeader_TreeNodeFlags("镜头光照与阴影##AnimeToon",0)){
-            for(unsigned i=TOON_cutoff;i<=TOON_dark;i++) changed|=slider(i,"%d%%");
-            changed|=slider(TOON_yaw,"%d°");
-            changed|=slider(TOON_pitch,"%d°");
-            changed|=slider(TOON_bounce,"%d%%");
-            changed|=slider(TOON_scatter,"%d%%");
-            changed|=slider(TOON_warm,"%d%%");
-            changed|=igCombo_Str("渐变配色",&values[TOON_palette],"冷紫\0暖色\0自定义\0关闭\0",-1);
-            if(values[TOON_palette]==2 && !has_custom_ramp) igTextUnformatted("请填写随包提供的 ramp.txt",0);
-            if(values[TOON_palette]!=3) changed|=slider(TOON_ramp,"%d%%");
-        }
-        if(igCollapsingHeader_TreeNodeFlags("边缘光与高光##AnimeToon",0)){
-            changed|=slider(TOON_rim,"%d%%");
-            changed|=slider(TOON_rim_width,"%d%%");
-            changed|=slider(TOON_rim_hardness,"%d%%");
-            changed|=slider(TOON_rim_warm,"%d%%");
-            changed|=slider(TOON_satin,"%d%%");
-            changed|=slider(TOON_satin_width,"%d%%");
-        }
-        if((!editing || editing==1) && igCollapsingHeader_TreeNodeFlags("法线贴图##AnimeToon",0)){
-            changed|=slider(TOON_normal_strength,"%d%%");
-            bool debug=settings[TOON_normal_debug]!=0;
-            changed|=igCheckbox(controls[TOON_normal_debug].label,&debug);
-            settings[TOON_normal_debug]=debug;
-        }
-    }
-    if(changed){
-        publish_settings();
-        dirty_frames=20;
-        save_status=0;
-    }
-    if(save_status<0) igTextUnformatted("设置已生效，Mod 文件夹当前无法写入",0);
-}
+#include "panel.inc"

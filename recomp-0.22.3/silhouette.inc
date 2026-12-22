@@ -10,7 +10,7 @@ static unsigned mask_width,mask_height,visible_channels,subject_channels,hidden_
 static unsigned captured_occluders, observed_monsters, shadow_subjects, watched_monsters;
 enum { OBS_HUNTER=1, OBS_MONSTERS=MASK_MONSTER_OWNER|MASK_SMALL_MONSTER_OWNER, OBS_COMPOSITE=128, OBS_FIELD=256 };
 static unsigned contour_status, frame_status;
-static bool mask_attempted,source_preview;
+static bool source_preview;
 enum {
     COMPLETE_MASK=1, MONSTER_MASK=2,
     HUNTER_MASK=1, WEAPON_MASK=2, PALICO_MASK=4,
@@ -18,15 +18,19 @@ enum {
 };
 static uintptr_t source_depth,source_color;
 static RegisterTexture register_mask_texture;
-static uint8_t mask_memory[0xE00000] __attribute__((aligned(4096)));
 static float composite_uniforms[128][64] __attribute__((aligned(256)));
-static uint64_t memory_pool[64],descriptor_pool[64],visible_texture[64],hidden_texture[64];
-static Fragment composite_fragment;
-static struct {uintptr_t original; bool preview; uint8_t object[192] __attribute__((aligned(16)));} composites[16];
+static uint64_t descriptor_pool[64],visible_texture[64],hidden_texture[64];
+static Fragment composite_fragment,line_fragment;
+static struct {uintptr_t original; bool preview,line_ready; uint8_t object[192],line[192] __attribute__((aligned(16)));} composites[16];
 static unsigned composite_count;
-static const uint32_t *mask_shader_pairs;
-static unsigned mask_shader_pair_count;
-static struct { uintptr_t program; unsigned slots; } mask_shader_cache[256];
+// Program objects outlive the temporary shader wrappers used during loading.
+// Keep just the sampled texture masks for the lifetime of this program set.
+static struct MaskSlots {
+    uintptr_t program;
+    uint8_t slots,flat[FLAT_VARIANTS],blend;
+} *mask_slots;
+_Static_assert(PROGRAMS<=255 && sizeof(*mask_slots)==8,"Program map must stay compact");
+static unsigned mask_limit;
 static void draw_elements(uintptr_t,const DrawGeometry *,bool);
 
 static void remember_pool(uintptr_t command,uintptr_t pool)
@@ -78,80 +82,159 @@ static uint64_t sample_visibility(unsigned reg,unsigned x,unsigned y)
 
 #include "bloom.inc"
 
+// Independent resources, allocated once on first use. Published pools are
+// never relocated or freed while queued GPU commands could still refer to them.
+enum { TARGET_BUDGET=14*1024*1024, DESCRIPTOR_BYTES=0x10000 };
+typedef struct {
+    uint64_t pool[64];
+    void *allocation;
+    bool attempted,ready;
+} TargetPool;
+static TargetPool visible_pool,hidden_pool,bloom_pool;
+static unsigned hidden_size,bloom_stride,bloom_w,bloom_h;
+static struct {
+    void (*mp_defaults)(void *),(*tx_defaults)(void *);
+    void (*mp_device)(void *,uintptr_t),(*tx_device)(void *,uintptr_t);
+    void (*mp_storage)(void *,void *,unsigned),(*tx_storage)(void *,void *,uintptr_t);
+    void (*tx_size)(void *,int,int),(*tx_format)(void *,int),(*tx_flags)(void *,int);
+    unsigned (*required)(void *);
+    int (*mp_init)(void *,const void *),(*tx_init)(void *,const void *);
+    int (*dp_init)(void *,void *,uintptr_t,int);
+    void (*mp_end)(void *),(*tx_end)(void *);
+} targets_api;
+
+static bool resolve_targets(void)
+{
+#define GET(field,name) targets_api.field=(__typeof__(targets_api.field))silhouette_proc(silhouette_device,"nvn" name)
+    GET(mp_defaults,"MemoryPoolBuilderSetDefaults");
+    GET(mp_device,"MemoryPoolBuilderSetDevice");
+    GET(mp_storage,"MemoryPoolBuilderSetStorage");
+    GET(mp_init,"MemoryPoolInitialize");
+    GET(mp_end,"MemoryPoolFinalize");
+    GET(tx_defaults,"TextureBuilderSetDefaults");
+    GET(tx_device,"TextureBuilderSetDevice");
+    GET(tx_format,"TextureBuilderSetFormat");
+    GET(tx_flags,"TextureBuilderSetFlags");
+    GET(tx_size,"TextureBuilderSetSize2D");
+    GET(tx_storage,"TextureBuilderSetStorage");
+    GET(required,"TextureBuilderGetStorageSize");
+    GET(tx_init,"TextureInitialize");
+    GET(tx_end,"TextureFinalize");
+    GET(dp_init,"TexturePoolInitialize");
+#undef GET
+    clear_mask=(__typeof__(clear_mask))silhouette_proc(silhouette_device,"nvnCommandBufferClearColor");
+    mask_barrier=(__typeof__(mask_barrier))silhouette_proc(silhouette_device,"nvnCommandBufferBarrier");
+    register_mask_texture=(RegisterTexture)silhouette_proc(silhouette_device,"nvnTexturePoolRegisterTexture");
+    return targets_api.mp_defaults && targets_api.mp_device && targets_api.mp_storage && targets_api.mp_init &&
+           targets_api.tx_defaults && targets_api.tx_device && targets_api.tx_format && targets_api.tx_flags &&
+           targets_api.tx_size && targets_api.tx_storage && targets_api.required && targets_api.tx_init &&
+           targets_api.dp_init && clear_mask && mask_barrier && register_mask_texture && hook_texture_pool();
+}
+
+static void target_builder(void *builder,unsigned w,unsigned h,unsigned format)
+{
+    targets_api.tx_defaults(builder);
+    targets_api.tx_device(builder,silhouette_device);
+    targets_api.tx_size(builder,w,h);
+    targets_api.tx_format(builder,format);
+    targets_api.tx_flags(builder,8);
+}
+
+static unsigned target_bytes(void *builder)
+{
+    unsigned bytes=targets_api.required(builder);
+    return bytes<=TARGET_BUDGET?(bytes+4095)&~4095u:0;
+}
+
+static bool make_targets(TargetPool *t,void *builder,unsigned stride,unsigned prefix,
+                         void *first,void *second,const char *name)
+{
+    unsigned bytes=prefix+stride*(second?2:1);
+    uint64_t mb[16]={0};
+    void *mem=malloc(bytes+4095);
+    if(mem){
+        targets_api.mp_defaults(mb);
+        targets_api.mp_device(mb,silhouette_device);
+        targets_api.mp_storage(mb,(void *)(((uintptr_t)mem+4095)&~(uintptr_t)4095),bytes);
+        if(targets_api.mp_init(t->pool,mb)){
+            targets_api.tx_storage(builder,t->pool,prefix);
+            if(targets_api.tx_init(first,builder)){
+                if(second)targets_api.tx_storage(builder,t->pool,prefix+stride);
+                if(second?targets_api.tx_init(second,builder):
+                   (!prefix || targets_api.dp_init(descriptor_pool,t->pool,0,512))){
+                    t->allocation=mem;
+                    t->ready=true;
+                    forge_log_trace("[Anime Toon] %s storage %u bytes (heap %u)",name,bytes,bytes+4095);
+                    return true;
+                }
+                if(!targets_api.tx_end)goto failed;
+                targets_api.tx_end(first);
+            }
+            if(!targets_api.mp_end)goto failed;
+            targets_api.mp_end(t->pool);
+        }
+        free(mem);
+    }
+failed:
+    forge_log_trace("[Anime Toon] Could not initialize %s storage (%u bytes)",name,bytes);
+    return false;
+}
+
 static bool init_mask(unsigned width,unsigned height)
 {
-    if(!silhouette_proc || !main_text) return false;
-    if(mask_attempted) return width==mask_width && height==mask_height;
-    if(width<640 || height<360 || width>1920 || height>1080) return false;
-    mask_attempted=true;
-    uintptr_t dev=silhouette_device;
-#define PROC(type,name) ((type)silhouette_proc(dev,"nvn" name))
-    typedef void (*Defaults)(void *);
-    typedef void (*BuilderDevice)(void *,uintptr_t);
-    typedef void (*Value)(void *,int);
-    typedef int (*Init)(void *,const void *);
-    typedef void (*PoolStorage)(void *,void *,unsigned);
-    typedef void (*TexStorage)(void *,void *,uintptr_t);
-    typedef void (*Size)(void *,int,int);
-    typedef unsigned (*StorageSize)(void *);
-    typedef int (*PoolInit)(void *,void *,uintptr_t,int);
-    Defaults mp_defaults=PROC(Defaults,"MemoryPoolBuilderSetDefaults"), tx_defaults=PROC(Defaults,"TextureBuilderSetDefaults");
-    BuilderDevice mp_device=PROC(BuilderDevice,"MemoryPoolBuilderSetDevice"),tx_device=PROC(BuilderDevice,"TextureBuilderSetDevice");
-    PoolStorage mp_storage=PROC(PoolStorage,"MemoryPoolBuilderSetStorage");
-    TexStorage tx_storage=PROC(TexStorage,"TextureBuilderSetStorage");
-    Size tx_size=PROC(Size,"TextureBuilderSetSize2D");
-    Value tx_format=PROC(Value,"TextureBuilderSetFormat"),tx_flags=PROC(Value,"TextureBuilderSetFlags");
-    StorageSize required=PROC(StorageSize,"TextureBuilderGetStorageSize");
-    PoolInit dp_init=PROC(PoolInit,"TexturePoolInitialize");
-    Init mp_init=PROC(Init,"MemoryPoolInitialize"),tx_init=PROC(Init,"TextureInitialize");
-    clear_mask=PROC(__typeof__(clear_mask),"CommandBufferClearColor");
-    mask_barrier=PROC(__typeof__(mask_barrier),"CommandBufferBarrier");
-    register_mask_texture=PROC(RegisterTexture,"TexturePoolRegisterTexture");
-#undef PROC
-    if(!mp_defaults || !tx_defaults || !mp_device || !tx_device || !mp_storage || !tx_storage ||
-       !tx_size || !tx_format || !tx_flags || !required || !dp_init || !mp_init || !tx_init ||
-       !clear_mask || !mask_barrier || !register_mask_texture || !hook_texture_pool()) return false;
+    if(visible_pool.attempted)return visible_pool.ready && width==mask_width && height==mask_height;
+    if(!silhouette_proc || !main_text || width<640 || height<360 || width>1920 || height>1080)return false;
+    visible_pool.attempted=true;
+    if(!resolve_targets())return false;
     uint64_t builder[32]={0};
-    tx_defaults(builder); tx_device(builder,dev); tx_size(builder,width,height);
-    tx_format(builder,0x25); tx_flags(builder,8);
-    unsigned visible_bytes=required(builder);
-    tx_format(builder,0x0D); // RG8 for the shared subject and occluder channels.
-    unsigned hidden_bytes=required(builder);
-    if(!visible_bytes || !hidden_bytes || visible_bytes>sizeof(mask_memory)-0x10000 ||
-       hidden_bytes>sizeof(mask_memory)-0x10000-visible_bytes){
-        forge_log_trace("[Anime Toon] Contour target storage unavailable (%ux%u)",width,height);
-        return false;
-    }
-    unsigned hidden_offset=(0x10000+visible_bytes+4095)&~4095u;
-    if(hidden_offset>sizeof(mask_memory) || hidden_bytes>sizeof(mask_memory)-hidden_offset) return false;
-    uint64_t mb[16]={0};
-    mp_defaults(mb); mp_device(mb,dev); mp_storage(mb,mask_memory,sizeof(mask_memory));
-    if(!mp_init(memory_pool,mb) || !dp_init(descriptor_pool,memory_pool,0,512)) return false;
-    tx_storage(builder,memory_pool,hidden_offset);
-    if(!tx_init(hidden_texture,builder)) return false;
-    tx_format(builder,0x25);
-    tx_storage(builder,memory_pool,0x10000);
-    if(!tx_init(visible_texture,builder)) return false;
-    unsigned start=(hidden_offset+hidden_bytes+4095)&~4095u;
-    for(unsigned scale=4;scale<=8;scale*=2){
-        unsigned w=(width+scale-1)/scale,h=(height+scale-1)/scale;
-        tx_size(builder,w,h);
-        unsigned bytes=(required(builder)+4095)&~4095u;
-        if(!bytes || start>=sizeof(mask_memory) || bytes>(sizeof(mask_memory)-start)/2)continue;
-        tx_storage(builder,memory_pool,start);
-        if(!tx_init(bloom_textures[0],builder))break;
-        tx_storage(builder,memory_pool,start+bytes);
-        if(!tx_init(bloom_textures[1],builder))break;
-        for(unsigned i=0;i<2;i++)register_mask_texture((uintptr_t)descriptor_pool,BLOOM_PING_ID+i,(uintptr_t)bloom_textures[i],0);
-        bloom_width=w;bloom_height=h;break;
-    }
-    register_mask_texture((uintptr_t)descriptor_pool,HIDDEN_TEXTURE_INDEX,(uintptr_t)hidden_texture,0);
+    target_builder(builder,width,height,0x25);
+    unsigned visible=target_bytes(builder);
+    if(!visible || visible>TARGET_BUDGET-DESCRIPTOR_BYTES)return false;
+    if(!make_targets(&visible_pool,builder,visible,DESCRIPTOR_BYTES,visible_texture,0,"Contour"))return false;
     register_mask_texture((uintptr_t)descriptor_pool,VISIBLE_TEXTURE_INDEX,(uintptr_t)visible_texture,0);
     mask_width=width; mask_height=height;
-    forge_log_trace("[Anime Toon] Prepared contour targets (%ux%u, %u bytes)",width,height,visible_bytes+hidden_bytes);
+    // Use the same combined budget and the same 4x / 8x choice as v9.2.1,
+    // independently of which effect the player enables first.
+    unsigned available=TARGET_BUDGET-DESCRIPTOR_BYTES-visible;
+    targets_api.tx_format(builder,0x0D);
+    hidden_size=target_bytes(builder);
+    if(hidden_size>available)hidden_size=0;
+    available-=hidden_size;
+    targets_api.tx_format(builder,0x25);
+    for(unsigned scale=4;scale<=8;scale*=2){
+        unsigned w=(width+scale-1)/scale,h=(height+scale-1)/scale;
+        targets_api.tx_size(builder,w,h);
+        unsigned bytes=target_bytes(builder);
+        if(!bytes || bytes>available/2)continue;
+        bloom_w=w; bloom_h=h; bloom_stride=bytes;
+        break;
+    }
+    forge_log_trace("[Anime Toon] Prepared contour targets (%ux%u, %u bytes)",width,height,visible+hidden_size);
     return true;
 }
 
+static bool ensure_hidden(void)
+{
+    if(hidden_pool.attempted || !hidden_size)return hidden_pool.ready;
+    hidden_pool.attempted=true;
+    uint64_t builder[32]={0};
+    target_builder(builder,mask_width,mask_height,0x0D);
+    if(!make_targets(&hidden_pool,builder,hidden_size,0,hidden_texture,0,"Occlusion"))return false;
+    register_mask_texture((uintptr_t)descriptor_pool,HIDDEN_TEXTURE_INDEX,(uintptr_t)hidden_texture,0);
+    return true;
+}
+
+static bool ensure_bloom(void)
+{
+    if(bloom_pool.attempted || !bloom_stride)return bloom_pool.ready;
+    bloom_pool.attempted=true;
+    uint64_t builder[32]={0};
+    target_builder(builder,bloom_w,bloom_h,0x25);
+    if(!make_targets(&bloom_pool,builder,bloom_stride,0,bloom_textures[0],bloom_textures[1],"Bloom"))return false;
+    for(unsigned i=0;i<2;i++)register_mask_texture((uintptr_t)descriptor_pool,BLOOM_PING_ID+i,(uintptr_t)bloom_textures[i],0);
+    bloom_width=bloom_w; bloom_height=bloom_h;
+    return true;
+}
 static void update_silhouette_frame(void)
 {
     __atomic_store_n(&contour_status,frame_status,__ATOMIC_RELEASE);
@@ -172,33 +255,62 @@ static void update_silhouette_frame(void)
 
 // Texture bindings survive program changes. Count only slots actually
 // sampled by this fragment when distinguishing actor meshes from effects.
+static unsigned mask_index(uintptr_t program)
+{
+    return ((program>>4)*2654435761u>>16)&mask_limit;
+}
+
+static void index_mask_program(uintptr_t program,const uint32_t *fs,unsigned size)
+{
+    if(!mask_slots)return;
+    const uint32_t *ctl=(const void *)(uintptr_t)fs[24];
+    const uint64_t *code=(const void *)(uintptr_t)fs[22];
+    unsigned end=ctl[0x700/4]/8,slots=0;
+    if(end>size/8)return;
+    for(unsigned op=0;word_offset(op)<end;op++){
+        uint64_t w=code[word_offset(op)];
+        if((w&U64(0xF600000000000000))!=U64(0xD000000000000000) &&
+           (w&U64(0xFC38000000000000))!=U64(0xC038000000000000))continue;
+        unsigned handle=(w>>36)&8191;
+        if(handle>=8 && handle<=14 && !(handle&1))slots|=1u<<((handle-8)/2);
+    }
+    unsigned index=mask_index(program);
+    while(mask_slots[index].program && mask_slots[index].program!=program)
+        index=(index+1)&mask_limit;
+    mask_slots[index]=(struct MaskSlots){.program=program,.slots=slots};
+}
+
+static struct MaskSlots *lookup_program(uintptr_t program)
+{
+    if(!program || !mask_slots)return 0;
+    unsigned index=mask_index(program);
+    while(mask_slots[index].program){
+        if(mask_slots[index].program==program)return &mask_slots[index];
+        index=(index+1)&mask_limit;
+    }
+    return 0;
+}
+
+// Store one-based indices in the padding of the existing texture-use table.
+// Retain the scan if the optional allocation failed.
+static const Program *flat_program(uintptr_t program,FlatVariant kind)
+{
+    if(mask_slots){
+        const struct MaskSlots *record=lookup_program(program);
+        unsigned id=record?record->flat[kind]:0;
+        return id?&programs[kind][id-1]:0;
+    }
+    for(unsigned i=0;i<program_count[kind];i++)
+        if(programs[kind][i].original==program)return &programs[kind][i];
+    return 0;
+}
+
 static unsigned mask_sampled_slots(uintptr_t program)
 {
-    unsigned index=((program>>3)^(program>>12))&255;
-    if(mask_shader_cache[index].program==program) return mask_shader_cache[index].slots;
-    unsigned slots=0;
-    const uint32_t *pair=mask_shader_pairs;
-    for(unsigned i=0;i<mask_shader_pair_count;i++,pair+=18){
-        if(pair[14]+8!=program) continue;
-        const uint32_t *fs=(const void *)(uintptr_t)pair[9];
-        int size=shader_bytes(fs);
-        if(!size) break;
-        const uint32_t *ctl=(const void *)(uintptr_t)fs[24];
-        const uint64_t *code=(const void *)(uintptr_t)fs[22];
-        unsigned end=ctl[0x700/4]/8;
-        if(end>(unsigned)size/8) break;
-        for(unsigned op=0;word_offset(op)<end;op++){
-            uint64_t w=code[word_offset(op)];
-            if((w&U64(0xF600000000000000))!=U64(0xD000000000000000) &&
-               (w&U64(0xFC38000000000000))!=U64(0xC038000000000000)) continue;
-            unsigned handle=(w>>36)&8191;
-            if(handle>=8 && handle<=14 && !(handle&1)) slots|=1u<<((handle-8)/2);
-        }
-        break;
-    }
-    mask_shader_cache[index].program=program;
-    mask_shader_cache[index].slots=slots;
-    return slots;
+    const struct MaskSlots *record=lookup_program(program);
+    if(record)return record->slots;
+    if(!mask_slots && program && (flat_program(program,WORLD_FLAT) || flat_program(program,SAVE_PREVIEW_FLAT)))return 1;
+    return 0;
 }
 
 static void bind_contour_target(const State *s,uintptr_t target,unsigned existing,unsigned channels)
@@ -228,7 +340,7 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
     if(!(visible|hidden|watched_monsters) || !composite_count || !s || !s->depth_test || s->stencil ||
        s->blend || s->colors!=1 || !s->depth || !s->color_target ||
        !s->blend_mode[5] || !s->color_mode[1] || s->width<640 || s->height<360) return;
-    unsigned key=((draw->indices>>4)^(draw->vertices>>5)^draw->count^draw->base)&255;
+    unsigned key=geometry_bucket(draw);
     if(s->color_mask!=15){
         unsigned slot=s->atlas_slot[0];
         if(watched_monsters && s->color_mask==4 && s->depth_mode[1] &&
@@ -256,11 +368,7 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
         geometry_owner=mask_geometry[key].owner;
     if(!((touched|geometry_owner) & (visible|hidden|occluders))) return;
     unsigned scene=active_scene();
-    bool preview=false;
-    if(!scene && visible){
-        for(unsigned i=0;i<program_count[SAVE_PREVIEW_FLAT];i++)
-            if(programs[SAVE_PREVIEW_FLAT][i].original==s->program){preview=true;break;}
-    }
+    bool preview=!scene && visible && flat_program(s->program,SAVE_PREVIEW_FLAT);
     if(preview){
         unsigned slot=__atomic_load_n(&parameter_slot,__ATOMIC_ACQUIRE);
         if(parameters[slot][SO_LINE_OPACITY]<=0.f) return;
@@ -286,6 +394,10 @@ static void capture_contour(const State *s,const DrawGeometry *draw,bool with_ba
     bool complete=(owner&hidden)!=0;
     if((!line_channel && !monster && !complete) || !init_mask(s->width,s->height)) return;
 
+    if((monster || complete) && !ensure_hidden()){
+        if(monster || !(owner&visible))return;
+        complete=false;
+    }
     uintptr_t cmd=s->command;
     if(!subject_channels && !hidden_channels){
         source_depth=s->depth;
@@ -349,7 +461,7 @@ static void contour_neighbor(uint64_t *out,unsigned *n,unsigned side)
     emit(out,n,SAT(12,12));
 }
 
-static void shade_contours(uint64_t *out,unsigned *n)
+static void shade_contours(uint64_t *out,unsigned *n,bool line_only)
 {
 #define E(w) emit(out,n,(w))
     E(mask_uniform(16,MASK_INV_WIDTH));
@@ -359,22 +471,39 @@ static void shade_contours(uint64_t *out,unsigned *n)
     E(mask_uniform(0,MASK_LINE_RGB)); E(mask_uniform(1,MASK_LINE_RGB+1)); E(mask_uniform(2,MASK_LINE_RGB+2));
     E(MOV(3,255));
 
-    E(mask_uniform(18,MASK_LINE_ALPHA)); E(CMP(2,0,18,255));
-    unsigned skip_line=*n; E(NOP);
-    E(sample_visibility(19,4,5));
-    E(sample_camera_depth(29,4,5));
+    E(mask_uniform(18,MASK_LINE_ALPHA));
+    unsigned skip_line=0;
+    if(!line_only){E(CMP(2,0,18,255)); skip_line=*n; E(NOP);}
     E(mask_uniform(30,MASK_LINE_WIDTH)); E(MUL(6,16,30)); E(MUL(7,17,30));
+    if(line_only){
+        // Most pixels have no neighbouring model at all. With all four
+        // samples white, depth rejection cannot produce any stroke.
+        E(MOV(28,255));
+        for(unsigned side=0;side<4;side++){
+            contour_neighbor(out,n,side);
+            unsigned base=32+side*3;
+            E(sample_visibility(base,11,12));
+            for(unsigned c=0;c<3;c++){
+                E(SUB(base+c,10,base+c));
+                E(MAX(28,28,base+c));
+            }
+        }
+        E(CMP(2,0,28,255)); E(PRED(EXIT,0));
+    }
+    E(sample_visibility(19,4,5)); E(sample_camera_depth(29,4,5));
     for(unsigned c=0;c<3;c++) E(MOV(22+c,255));
     E(IADD(31,255,0.003f));
     for(unsigned side=0;side<4;side++){
         contour_neighbor(out,n,side);
-        E(sample_visibility(13,11,12));
+        if(!line_only)E(sample_visibility(13,11,12));
         E(sample_camera_depth(30,11,12)); E(SUB(30,30,29));
         // Leave closer terrain or other models clear at the expanded edge.
         E(CMP(4,0,30,31));
         for(unsigned c=0;c<3;c++){
-            E(SUB(13+c,10,13+c)); E(PRED(MOV(13+c,255),0));
-            E(MAX(22+c,22+c,13+c));
+            unsigned coverage=line_only?32+side*3+c:13+c;
+            if(!line_only)E(SUB(coverage,10,coverage));
+            E(PRED(MOV(coverage,255),0));
+            E(MAX(22+c,22+c,coverage));
         }
     }
     // Evaluate each edge with its own coverage and apply the stroke opacity once.
@@ -383,6 +512,7 @@ static void shade_contours(uint64_t *out,unsigned *n)
         E(mask_uniform(30,MASK_LINE_CHANNELS+c)); E(MUL(22+c,22+c,30));
     }
     E(MAX(3,22,23)); E(MAX(3,3,24)); E(MUL(3,3,18));
+    if(line_only)return;
     finish_skip(out,*n,skip_line);
 
     // The visible mask is white outside the hunter. Accumulate a soft halo
@@ -493,12 +623,27 @@ static void prepare_silhouette_program(InitProgram init,SetShaders set,uintptr_t
     if(!f->control[0x700/4]){
         copy_bytes(f->code,stock,128);
         unsigned n=0;
-        shade_contours(f->code,&n);
+        shade_contours(f->code,&n,false);
         if(!finish_shader(f->code,f->control,FS_BYTES,n,stock,(const void *)(uintptr_t)fs[24],size)) return;
     }
     uintptr_t obj=(uintptr_t)composites[composite_count].object;
     uint64_t stages[]={vs[22],vs[24],(uintptr_t)f->code,(uintptr_t)f->control};
     if(init(obj,device) && set(obj,2,stages)){
+        // Most frames only need the depth-aware four-neighbour outline.
+        // Keep the full shader as a fallback and for edge glow or occlusion.
+        Fragment *line=&line_fragment;
+        if(!line->control[0x700/4]){
+            copy_bytes(line->code,stock,128);
+            unsigned n=0;
+            shade_contours(line->code,&n,true);
+            finish_shader(line->code,line->control,FS_BYTES,n,stock,(const void *)(uintptr_t)fs[24],size);
+        }
+        if(line->control[0x700/4]){
+            uintptr_t id=(uintptr_t)composites[composite_count].line;
+            stages[2]=(uintptr_t)line->code;
+            stages[3]=(uintptr_t)line->control;
+            composites[composite_count].line_ready=init(id,device) && set(id,2,stages);
+        }
         if(grade) make_bloom(composite_count,init,set,device,vs,fs,size);
         composites[composite_count].original=original;
         composites[composite_count++].preview=menu;
@@ -535,31 +680,48 @@ static void composite_silhouette(const State *s,int mode,int first,int count)
             params[MASK_HIDDEN_RGB+c]=options[SO_HIDDEN_COLOR+c];
             params[MASK_LINE_CHANNELS+c]=!!(visible_channels&(1u<<c));
         }
-        register_mask_texture((uintptr_t)descriptor_pool,DEPTH_TEXTURE_INDEX,source_depth,0);
+        bool line_only=composites[i].line_ready && !hidden && params[MASK_GLOW_ALPHA]<=0.f;
+        bool contour=params[MASK_LINE_ALPHA]>0.f || params[MASK_GLOW_ALPHA]>0.f || params[MASK_HIDDEN_ALPHA]>0.f;
+        bool bloom=!source_preview && bloom_passes[i].ready && options[SO_BLOOM]>0.f &&
+                   (visible_channels&HUNTER_MASK) && source_color && source_color!=s->color_target && ensure_bloom();
+        if(!contour && !bloom){
+            visible_channels=hidden_channels=captured_occluders=0;
+            break;
+        }
+        if(contour)register_mask_texture((uintptr_t)descriptor_pool,DEPTH_TEXTURE_INDEX,source_depth,0);
         mask_barrier(cmd,0x1F);
         set_pool(cmd,(uintptr_t)descriptor_pool);
-        game_texture(cmd,1,1,(s->texture_handle[0]&~U64(0xFFFFF))|HIDDEN_TEXTURE_INDEX);
-        game_texture(cmd,1,2,(s->texture_handle[0]&~U64(0xFFFFF))|DEPTH_TEXTURE_INDEX);
-        game_texture(cmd,1,3,(s->texture_handle[0]&~U64(0xFFFFF))|VISIBLE_TEXTURE_INDEX);
-        if(!source_preview) render_bloom(s,mode,first,count,i,params,options,color);
-        game_bind_program(cmd,(uintptr_t)composites[i].object,3);
-        game_uniform(cmd,1,AO_BIND,(uintptr_t)params,sizeof(composite_uniforms[0]));
-        game_color(cmd,color);game_blend(cmd,blend);game_arrays(cmd,mode,first,count);
+        uint64_t sampler=s->texture_handle[0]&~U64(0xFFFFF);
+        game_texture(cmd,1,3,sampler|VISIBLE_TEXTURE_INDEX);
+        if(bloom)render_bloom(s,mode,first,count,i,params,options,color);
+        if(contour){
+            if(!line_only)game_texture(cmd,1,1,sampler|(hidden?HIDDEN_TEXTURE_INDEX:VISIBLE_TEXTURE_INDEX));
+            game_texture(cmd,1,2,sampler|DEPTH_TEXTURE_INDEX);
+            game_bind_program(cmd,(uintptr_t)(line_only?composites[i].line:composites[i].object),3);
+            if(!bloom)game_uniform(cmd,1,AO_BIND,(uintptr_t)params,sizeof(composite_uniforms[0]));
+            if(!bloom)game_color(cmd,color);
+            game_blend(cmd,blend);game_arrays(cmd,mode,first,count);
+        }
         game_blend(cmd,s->blend_mode);game_color(cmd,s->color_mode);
         game_uniform(cmd,1,AO_BIND,s->ao.gpu,s->ao.size);
         game_bind_program(cmd,s->program,s->stages);
         set_pool(cmd,s->texture_pool);
-        game_texture(cmd,1,1,s->texture_handle[1]);
-        game_texture(cmd,1,2,s->texture_handle[2]);
+        if(bloom || !line_only)game_texture(cmd,1,1,s->texture_handle[1]);
+        if(contour)game_texture(cmd,1,2,s->texture_handle[2]);
         game_texture(cmd,1,3,s->texture_handle[3]);
         if(hidden) frame_status|=OBS_COMPOSITE;
+        static bool logged_glow;
+        if(!logged_glow && params[MASK_GLOW_ALPHA]>0.f){
+            logged_glow=true;
+            forge_log_trace("[Anime Toon] Hunter edge glow composite %ux%u",s->width,s->height);
+        }
         static bool logged_hidden;
         static unsigned logged_visible,logged_occluders;
         if(hidden && !logged_hidden){logged_hidden=true;forge_log_trace("[Anime Toon] Composited occluded model outer contour");}
         if(hidden && (captured_occluders&~logged_occluders&MASK_SMALL_MONSTER_OWNER))
             forge_log_trace("[Anime Toon] Composited occluded contour with small monster coverage");
         if(hidden) logged_occluders|=captured_occluders;
-        unsigned new_channels=visible_channels&~logged_visible;
+        unsigned new_channels=params[MASK_LINE_ALPHA]>0.f?visible_channels&~logged_visible:0;
         if(new_channels){
             if(!logged_visible) forge_log_trace("[Anime Toon] Composited visible model outer contour");
             if(new_channels&HUNTER_MASK) forge_log_trace("[Anime Toon] Composited independent hunter outline");

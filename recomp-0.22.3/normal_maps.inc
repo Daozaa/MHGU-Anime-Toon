@@ -22,8 +22,6 @@ static struct {
     bool material;
 } normal_maps[NORMAL_MAPS];
 static uintptr_t normal_game_pool;
-extern void *malloc(unsigned);
-extern void free(void *);
 // One immutable backing per loaded texture. The total aligned size is still
 // capped at 48 MiB and the 64 descriptor slots have the same lifetimes.
 static void (*pool_defaults)(void *);

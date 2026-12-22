@@ -17,20 +17,28 @@ static void bloom_shader(uint64_t *out,unsigned *n,unsigned pass)
     E(MUL(4,4,6)); E(MUL(5,5,7));
     for(unsigned c=0;c<4;c++)E(MOV(c,255));
     if(pass==0){
-        E(mask_uniform(18,B_THRESH)); E(mask_uniform(19,B_SCALE));
+        E(mask_uniform(22,B_THRESH)); E(mask_uniform(19,B_SCALE));
         E(IADD(20,255,1.f)); E(mask_uniform(21,B_EXPOSURE));
-        // 4x4 area filter, sampling albedo after lighting, before screen grading.
-        for(int i=0;i<16;i++){
-            E(IMUL(8,6,((i%4)-1.5f)*.25f)); E(ADD(8,8,4));
-            E(IMUL(9,7,((i/4)-1.5f)*.25f)); E(ADD(9,9,5));
-            E(sample_visibility(10,8,9)); E(SUB(10,20,10));
-            E(B_RGB(14,8,9));
-            for(unsigned c=14;c<17;c++)E(MUL(c,c,21));
-            E(IMUL(11,14,.2126f)); E(IMUL(12,15,.7152f)); E(ADD(11,11,12));
-            E(IMUL(12,16,.0722f)); E(ADD(11,11,12));
-            E(SUB(11,11,18)); E(MUL(11,11,19)); E(SAT(11,11));
-            E(MUL(10,10,11)); E(IMUL(10,10,.0625f));
-            for(unsigned c=0;c<3;c++)E(FMA(c,14+c,10,c));
+        // Keep every original 4x4 mask sample. An entirely empty footprint
+        // contributes zero, so avoid its 16 HDR reads and threshold operations.
+        for(int i=0;i<4;i++){
+            E(IMUL(8+i,6,(i-1.5f)*.25f)); E(ADD(8+i,8+i,4));
+            E(IMUL(12+i,7,(i-1.5f)*.25f)); E(ADD(12+i,12+i,5));
+        }
+        E(MOV(40,255));
+        for(unsigned i=0;i<16;i++){
+            E(sample_visibility(24,8+i%4,12+i/4));
+            E(SUB(41+i,20,24)); E(MAX(40,40,41+i));
+        }
+        E(CMP(2,0,40,255)); E(PRED(EXIT,0));
+        for(unsigned i=0;i<16;i++){
+            E(B_RGB(16,8+i%4,12+i/4));
+            for(unsigned c=16;c<19;c++)E(MUL(c,c,21));
+            E(IMUL(23,16,.2126f)); E(IMUL(24,17,.7152f)); E(ADD(23,23,24));
+            E(IMUL(24,18,.0722f)); E(ADD(23,23,24));
+            E(SUB(23,23,22)); E(MUL(23,23,19)); E(SAT(23,23));
+            E(MUL(24,41+i,23)); E(IMUL(24,24,.0625f));
+            for(unsigned c=0;c<3;c++)E(FMA(c,16+c,24,c));
         }
     }else if(pass<3){
         // Separable, normalized Gaussian. Sigma = 0.4 * radius.
@@ -92,8 +100,6 @@ static void make_bloom(unsigned index,InitProgram init,SetShaders set,uintptr_t 
 static void render_bloom(const State *s,int mode,int first,int count,unsigned index,
                          float *params,const float *options,const uint8_t *color)
 {
-    if(!bloom_width || !bloom_passes[index].ready || options[SO_BLOOM]<=0.f ||
-       !(visible_channels&HUNTER_MASK) || !source_color || source_color==s->color_target)return;
     uintptr_t cmd=s->command;
     params[B_INV_W]=1.f/bloom_width; params[B_INV_H]=1.f/bloom_height;
     // Match the factor of two used by the world grade pass (see observe_grade).
@@ -112,7 +118,7 @@ static void render_bloom(const State *s,int mode,int first,int count,unsigned in
     game_channels(cmd,rgb);
     uint64_t sampler=s->texture_handle[0]&~U64(0xFFFFF);
     for(unsigned p=0;p<4;p++){
-        mask_barrier(cmd,0x1F);
+        if(p)mask_barrier(cmd,0x1F);
         if(p==3){
             game_targets(cmd,1,&s->color_target,s->color_view?&s->color_view:0,s->depth,s->depth_view);
             game_viewport(cmd,0,0,s->width,s->height);
@@ -128,7 +134,6 @@ static void render_bloom(const State *s,int mode,int first,int count,unsigned in
         game_arrays(cmd,mode,first,count);
     }
     game_channels(cmd,s->channel_mode);
-    game_texture(cmd,1,1,sampler|HIDDEN_TEXTURE_INDEX);
     static bool logged;
     if(!logged){
         logged=true;

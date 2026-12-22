@@ -1,13 +1,17 @@
-// Hunter Wardrobe 1.1 writes a fresh HWM1 table before any hunter is drawn.
+// Hunter Wardrobe 1.8 serves a fresh HWM1 table via the game filesystem.
+// Legacy wardrobes provide the same structure on disk.
 // Keep the suffix in the GPU cache key. Remove it only for sidecar file I/O.
 static const char *outfit_dir(unsigned id)
 {
     static struct { uint32_t magic, count; char dir[200][256]; } table;
     if(!table.magic){
-        unsigned f=igImFileOpen("app:/nativeNX/wardrobe/paths.bin","rb");
-        if(!f)return 0;
-        bool ok=igImFileRead(&table,sizeof(table),1,f)==1;
-        igImFileClose(f);
+        unsigned f=0,got=0;
+        unsigned (*open)(unsigned*,const char*,int)=(void*)*(uintptr_t*)(main_text+0x1838280);
+        unsigned (*read)(unsigned*,unsigned,uint64_t,void*,unsigned)=(void*)*(uintptr_t*)(main_text+0x183825c);
+        void (*close)(unsigned)=(void*)*(uintptr_t*)(main_text+0x1838268);
+        if(open(&f,"app:/nativeNX/wardrobe/paths.bin",1))return 0;
+        bool ok=!read(&got,f,0,&table,sizeof(table)) && got==sizeof(table);
+        close(f);
         if(!ok || table.magic!=0x314d5748 || table.count>200){table.magic=0;return 0;}
     }
     if(!id || id>table.count)return 0;
