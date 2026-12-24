@@ -1,0 +1,38 @@
+# Anime Toon 10.0.0-beta.4 · MHGUXX-Relink
+
+Windows x64 / GU 1.4.0 / 作者 BY_Daze／岛子乐
+
+已实测 Daozaa 分支 `daozaa-scoped-v1` 和群版 `master-bda3906c`。本版使用 Relink Runtime Mods 原生 DLL。只需现有启动器和自己的游戏数据，无需 Forge 插件、额外脚本引擎或替换启动器。不要与同名 NRO 或其他接管相同 NVN 绘制入口的插件同时启用。
+
+## 安装和启动
+
+1. 关闭游戏。解压完整包，运行 Install.cmd，选择含 mhguxx-relink.exe 的文件夹。程序只安装着色器，保留已有启用列表、用户设置和自定义 ramp.txt。
+2. 如果系统不允许运行脚本，可手动复制包内 `runtime_mods/anime-toon` 到启动器的 `runtime_mods` 目录。在 `runtime_mods/enabled.txt` 单独添加一行 `anime-toon`，保持原有条目。列表用 UTF-8 无 BOM 保存。
+3. 启动后按 **F1 → 模组 → Anime Toon · 打开面板**。点「内置预设」可切换四个风格。数值支持左右拖动，长页面支持滚动。在新版 Daozaa 分支上，打开调色面板后启动器设置自动隐藏。按 F1 在两者之间往返，保留已展开的分组。按 Esc 或点 × 关闭调色面板，再从启动器设置按 F1 继续游戏。旧版启动器按 F1 会收起面板。
+4. 暂停使用时，从 enabled.txt 移除单独的 anime-toon 行后重启。若使用了依赖本模组的扩展，也要同时停用。
+
+本包不含人物、武器或随从外观。需要兼容平光材质的外观才能看到完整效果。普通资源替换包仍放在 `mods/<名称>/romfs/nativeNX/...` 下，保留原有 arc、anime_toon/normals 和 anime_toon/masks 目录结构。如同时安装猎人衣橱 3.0 原生版，着色器通过只读接口按当前外观取得法线和材质遮罩。衣橱的分类文件夹可自由调整，外观无需另放到启动器的 mods。
+
+## 渲染和配置
+
+打开「运行状态与资源」查看模组申请的游戏内存、法线和遮罩用量、相同贴图复用次数及分配失败次数。用量不等于显卡显存。若启动器支持 rm_native_guest_arena_stats，还会显示所有 Runtime Mods 的在用量和可复用空间，后者不含尚未分配的共享堆。
+
+配合猎人衣橱 3.0.0-beta.4，法线和遮罩在一次只读映射中完成校验和上传。只有类型、头信息、有效载荷全部相同时才共用纹理，保留原分辨率、格式和 mip 层级。旧版衣橱继续使用原读取接口。两个新版面板切换时自动关闭前一个。
+
+- 首次安装使用「卡通自阴影」，自阴影色 RGB 75、27、27，人物辉光与自阴影联动，边缘辉光独立且默认关闭。原版猎人不参与人物辉光提取。
+- 选档和实战分别匹配着色器。保留猎人、武器、随从分项，法线、遮罩、描边、剪影、AO、半透明受影与曝光补偿。场景空气透视默认关闭，不随预设切换。
+- 支持卡通自阴影、卡通、写实、写实2 和六个自定义槽。「全部重置」需再次确认，保留自定义槽。
+- 配置与预设保存在 `runtime_mods/anime-toon/data/anime_toon_a.bin` 和 `anime_toon_b.bin`，采用交替保存、原子替换和写后校验。兼容 9.4.0 的配置记录。迁移时关游戏，将原 save_0 下这两个文件复制到空的 data 目录，已有新版配置请先备份。模组不会改写角色存档。
+- 启动器首次运行可能自动把 %APPDATA% 下的 MHGURecomp 目录改名为 MHGUXX-Relink。需保留两个独立进度时，请先备份。
+
+## 自检
+
+打开启动器目录内的 log.txt，查找 `kind=native` 和 `Native x64 rendering ready: 22 NVN routes`。只有前者代表加载器读到了 DLL。后者表示绘制入口已接通。启动器自身仍会打印 Forge 初始化行。遇到 `Cannot attach` 时，先排查重复着色器或其他占用同一绘制入口的插件。遇到 `Unsupported Relink native ABI` 时，请记录启动器提交号和接口版本。
+
+当前渲染接入还依赖 Windows 版导出的 hle_lookup_impl 和 hle_register、GU 1.4.0 的 NVN 函数表及 CPU 布局。接口 v13 和分支 v17 均已通过游戏加载与渲染测试。其他 ABI 将拒绝加载。暂无 Android、鸿蒙、Linux 版。DLL 在本机进程中运行，仅启用可信来源的模组。
+
+## 开发者
+
+源码包内使用 Zig 0.15.2 和 Python 3.12，运行 `python build.py --zig zig --out out`。建议输出到独立的空目录，构建脚本会生成测试用的单模组 enabled.txt。不要直接把 --out 指向游戏目录。扩展接入见 sdk/README.md。
+
+Anime Toon 代码随附 GPL-3.0 许可证。host 目录含 MHRelink/MHGUXX-Relink 提交 bda3906c 的接口头及 cpu.h 节选，随附木兰宽松许可证第 2 版。
