@@ -1,8 +1,14 @@
-# Anime Toon 10.0.0-beta.4 · MHGUXX-Relink
+# Anime Toon 10.0.0-beta.5 · MHGUXX-Relink
 
 Windows x64 / GU 1.4.0 / 作者 BY_Daze／岛子乐
 
-已实测 Daozaa 分支 `daozaa-scoped-v1` 和群版 `master-bda3906c`。本版使用 Relink Runtime Mods 原生 DLL。只需现有启动器和自己的游戏数据，无需 Forge 插件、额外脚本引擎或替换启动器。不要与同名 NRO 或其他接管相同 NVN 绘制入口的插件同时启用。
+本版使用 Relink Runtime Mods 原生 DLL，已在 `master-4f3d6fa1`（API v17）和 `master-bda3906c`（API v13）实测。
+
+## 人物渲染修复
+
+beta.5 将人物渲染修复 v2 并入 Anime Toon，同一个 DLL 负责材质识别和绘制。匹配的平光装备可使用曝光补偿，猎人与武器的兼容材质可使用双面绘制、Alpha 裁切阴影和半透明深度修复。半透明材质保留原贴图 Alpha，修复同深度穿出以及任务中的额外减色。
+
+关闭「卡通着色」后，兼容的原版平光装备仍按人物渲染修复处理。更新前请停用旧 Anime Toon NRO 和独立的「人物渲染修复」插件 `character_render_fix.nro`，它们共用部分绘制入口。
 
 ## 安装和启动
 
@@ -27,7 +33,7 @@ Windows x64 / GU 1.4.0 / 作者 BY_Daze／岛子乐
 
 ## 自检
 
-打开启动器目录内的 log.txt，查找 `kind=native` 和 `Native x64 rendering ready: 22 NVN routes`。只有前者代表加载器读到了 DLL。后者表示绘制入口已接通。启动器自身仍会打印 Forge 初始化行。遇到 `Cannot attach` 时，先排查重复着色器或其他占用同一绘制入口的插件。遇到 `Unsupported Relink native ABI` 时，请记录启动器提交号和接口版本。
+打开启动器目录内的 log.txt，查找 `Native x64 rendering ready: 22 NVN routes`，确认绘制入口已接通。`[Character Render Fix] Integrated` 行显示准备好的平光程序与 Alpha 投影配对数。遇到 `Cannot attach` 时，检查旧 Anime Toon 或独立人物渲染修复是否还在启用。遇到 `Unsupported Relink native ABI` 时，请记录启动器提交号和接口版本。
 
 当前渲染接入还依赖 Windows 版导出的 hle_lookup_impl 和 hle_register、GU 1.4.0 的 NVN 函数表及 CPU 布局。接口 v13 和分支 v17 均已通过游戏加载与渲染测试。其他 ABI 将拒绝加载。暂无 Android、鸿蒙、Linux 版。DLL 在本机进程中运行，仅启用可信来源的模组。
 
@@ -35,4 +41,4 @@ Windows x64 / GU 1.4.0 / 作者 BY_Daze／岛子乐
 
 源码包内使用 Zig 0.15.2 和 Python 3.12，运行 `python build.py --zig zig --out out`。建议输出到独立的空目录，构建脚本会生成测试用的单模组 enabled.txt。不要直接把 --out 指向游戏目录。扩展接入见 sdk/README.md。
 
-Anime Toon 代码随附 GPL-3.0 许可证。host 目录含 MHRelink/MHGUXX-Relink 提交 bda3906c 的接口头及 cpu.h 节选，随附木兰宽松许可证第 2 版。
+Anime Toon 代码随附 GPL-3.0 许可证。人物渲染修复的原始许可见 CHARACTER-RENDER-FIX-LICENSE.txt。host 目录含 MHRelink/MHGUXX-Relink 提交 bda3906c 的接口头及 cpu.h 节选，随附木兰宽松许可证第 2 版。

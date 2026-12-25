@@ -39,3 +39,4 @@ RM_NATIVE_EXPORT int rmod_init(const RmHostApi *a){
     AtxRegister reg=(AtxRegister)GetProcAddress(host,"anime_toon_register_v1");
     return reg?reg(anime_toon_extension_v1):-1;
 }
+

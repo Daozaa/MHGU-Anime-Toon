@@ -46,4 +46,5 @@ if ($after -ne $before) {
     } else {[IO.File]::Move($temp,$list)}
 }
 Write-Host "Anime Toon installed at $dest"
-Write-Host 'F1 > Mods > Anime Toon. Disable any old Anime Toon NROs before playing.'
+Write-Host 'F1 > Mods > Anime Toon. Disable old Anime Toon and standalone Character Render Fix NROs before playing.'
+

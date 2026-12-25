@@ -102,3 +102,4 @@ static void bind_sun(const State *s,float *p,uint64_t sampler,bool transparent)
             (int)(1000*p[3]),(int)(1000*p[4]),(int)(1000*p[5]));
     }
 }
+

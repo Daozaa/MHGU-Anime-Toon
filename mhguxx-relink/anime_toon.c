@@ -116,7 +116,7 @@ typedef struct {
     unsigned atlas_slot[5], stride[16];
     uint32_t attrib[16];
     uint64_t texture_handle[5];
-    UniformRange game_color[4], options, scene, ao, first_vertex, camera;
+    UniformRange game_color[5], options, scene, ao, first_vertex, camera;
 } State;
 static State states[24];
 static State *cached;
@@ -448,6 +448,7 @@ static int create_vertex(uint64_t **dest,uint32_t *control,const uint32_t *shade
 static void composite_silhouette(const State *,int,int,int);
 static void update_silhouette_frame(void);
 #include "scene_color.inc"
+#include "render_fix.inc"
 #include "extension_policy.inc"
 #include "silhouette.inc"
 #include "normal_maps.inc"
@@ -469,11 +470,7 @@ static int create_fragment(Fragment *fragment,const uint32_t *shader,unsigned si
     while (word_offset(i)*8<cutoff) {
         uint64_t w=orig[word_offset(i++)];
         if (w==EXIT) break;
-        // The matched quest blend multiplies the screen-space shadow of
-        // the opaque background by CB9[56]. A direct atlas receiver already
-        // accounts for the light at its own depth, including without Render Fix.
-        if(effect==BLEND_SUN && size==1536 && i==80 && w==U64(0x4C68102403870404))
-            w=MOV(4,255);
+        w=remove_flat_shadow(w,i-1,(effect==BLEND_WORLD || effect==BLEND_SUN) && size==1536);
         if((normal || material) && (w&U64(0xF600000000000000))==U64(0xD000000000000000) &&
            ((w>>36)&8191)==8 && ((w>>53)&15)==1){
             emit(out,&n,MOV(74,(unsigned)(w>>8)&255));
@@ -491,15 +488,11 @@ static int create_fragment(Fragment *fragment,const uint32_t *shader,unsigned si
 
 static void prepare_blend_program(InitProgram init,SetShaders set,uintptr_t device,
                                   const uint32_t *vertex,const uint32_t *fragment,unsigned size,
-                                  uintptr_t original)
+                                  uintptr_t original,unsigned layout)
 {
-    if(blend_program_count==PROGRAMS || (size!=512 && size!=1536)) return;
-    uint64_t signature=hash_code(guest_ptr(fragment[22]),size);
-    unsigned layout=0;
-    while(layout<sizeof(blend_layouts)/sizeof(*blend_layouts) &&
-          (blend_layouts[layout].size!=size || blend_layouts[layout].signature!=signature)) layout++;
-    if(layout==sizeof(blend_layouts)/sizeof(*blend_layouts) || !shader_bytes(vertex))
-        return;
+    if(blend_program_count==PROGRAMS || !shader_bytes(vertex)) return;
+    if(layout==PREVIEW_BLEND_LAYOUT &&
+       (size!=blend_layouts[layout].size || hash_code(guest_ptr(fragment[22]),size)!=blend_layouts[layout].signature)) return;
     Fragment *replacement=&blend_fragments[layout];
     if(!replacement->control[0x700/4] && !create_fragment(replacement,fragment,size,
             layout==PREVIEW_BLEND_LAYOUT?GRADE_ONLY:BLEND_WORLD))
@@ -552,8 +545,10 @@ static void prepare_programs(InitProgram init,SetShaders set)
         prepare_silhouette_program(init,set,graphics[36],vertex,fragment,size,H2G(original+2));
         register_depth_copy(H2G(original+2),fragment,(unsigned)size);
         FlatVariant kind=flat_fragment(fragment,(unsigned)size);
+        unsigned blend=world_blend_layout(fragment,(unsigned)size);
+        index_render_fix(init,set,graphics[36],vertex,fragment,(unsigned)size,H2G(original+2),kind,blend);
         if(kind==FLAT_VARIANTS){
-            prepare_blend_program(init,set,graphics[36],vertex,fragment,(unsigned)size,H2G(original+2));
+            prepare_blend_program(init,set,graphics[36],vertex,fragment,(unsigned)size,H2G(original+2),blend);
             continue;
         }
         candidates++;
@@ -614,6 +609,7 @@ static void prepare_programs(InitProgram init,SetShaders set)
             }
         }
     }
+    link_alpha_casters();
     for(unsigned k=0;k<FLAT_VARIANTS;k++){
         for(unsigned i=0;i<program_count[k];i++){
             struct MaskSlots *record=lookup_program(programs[k][i].original);
@@ -711,7 +707,7 @@ static void uniform(uintptr_t command,int stage,int index,uint64_t addr,unsigned
     if(s && stage==1){
         UniformRange range={addr,size};
         if((index==7 || index==9) && size==80) observe_fog(range);
-        if(index>=0 && index<4) s->game_color[index]=range;
+        if(index>=0 && index<5) s->game_color[index]=range;
         if(index==OPTIONS_BIND) s->options=range;
         if(index==SCENE_BIND) s->scene=range;
         if(index==AO_BIND) s->ao=range;
@@ -741,7 +737,8 @@ static void draw_elements(uintptr_t command,const DrawGeometry *draw,bool with_b
         game_elements(command,draw->mode,draw->type,draw->count,draw->indices);
 }
 
-static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,bool *ambient_occlusion,unsigned *mapped)
+static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,
+                              bool *ambient_occlusion,unsigned *mapped,const struct FixProgram *fix)
 {
     if(!s || draw->count<12 || s->colors!=1 || !s->depth ||
        s->stages!=3 || !s->attrib_count || s->attrib_count>16 || (s->attrib[NORMAL_INPUT]&255)) return FLAT_VARIANTS;
@@ -762,12 +759,13 @@ static FlatVariant begin_toon(State *s,const DrawGeometry *draw,bool with_base,b
     if(kind==WORLD_FLAT) remember_world_depth(s);
     uint64_t depth_handle=replacement->ao_program?ambient_depth_handle(s,options,kind):0;
     if(options[SO_ONLY] && (!depth_handle || kind!=WORLD_FLAT || !match_sun(s)))return FLAT_VARIANTS;
-    // The render fix attaches exposure to the original flat material. In
-    // shadow-only mode let it draw normally, then modulate visible pixels.
+    // In shadow-only mode the first draw keeps the corrected flat colors.
     bool standalone=options[SO_ONLY]!=0;
     if(standalone){
         if(!s->blend_mode[5] || !s->color_mode[1] || s->stencil) return FLAT_VARIANTS;
+        bool exposure=bind_flat_exposure(s,fix,false);
         draw_elements(s->command,draw,with_base);
+        if(exposure) end_flat_exposure(s);
         uint8_t color[4],depth[8];
         copy_bytes(color,s->color_mode,4); color[0]|=1;
         copy_bytes(depth,s->depth_mode,8); depth[1]=0; depth[2]=DEPTH_EQUAL;
@@ -864,8 +862,7 @@ static void end_toon(State *s,FlatVariant kind,bool ambient_occlusion,unsigned m
     }
 }
 
-enum { GRADE_BOUND=1, GRADE_TWO_SIDED=2, GRADE_BLEND_CHANGED=4, BLEND_SCENE=8, BLEND_RECEIVER=16,
-       BLEND_STRICT_DEPTH=32 };
+enum { GRADE_BOUND=1, BLEND_SCENE=2, BLEND_RECEIVER=4 };
 
 static unsigned bind_translucent_grade(const State *s)
 {
@@ -901,35 +898,6 @@ static unsigned bind_translucent_grade(const State *s)
         if(options[SO_ONLY] && !normal) return 0;
         if(!world && (layout!=PREVIEW_BLEND_LAYOUT || !options[SO_GRADE_ACTIVE])) return 0;
         unsigned state=GRADE_BOUND;
-        enum { CULL_BACK=2, BLEND_ONE=2, BLEND_SRC_ALPHA=5, BLEND_INV_SRC_ALPHA=6 };
-        // When Render Fix is the inner hook, it sees the replacement shader.
-        // Carry its world flat-blend policy across the temporary substitution.
-        if(preserve_equipment_sides && layout!=PREVIEW_BLEND_LAYOUT && (material&TWO_SIDED_OWNERS) &&
-           s->blend_add && s->blend_source==BLEND_SRC_ALPHA &&
-           (s->blend_destination==BLEND_ONE || s->blend_destination==BLEND_INV_SRC_ALPHA)){
-            if(s->polygon_bound && s->polygon[0]==CULL_BACK){
-                uint8_t polygon[]={0,s->polygon[1],s->polygon[2],s->polygon[3]};
-                game_polygon(s->command,polygon);
-                state|=GRADE_TWO_SIDED;
-            }
-            if(s->blend_destination==BLEND_ONE){
-                uint8_t blend[sizeof(s->blend_mode)];
-                copy_bytes(blend,s->blend_mode,sizeof(blend));
-                blend[2]=BLEND_INV_SRC_ALPHA;
-                game_blend(s->command,blend);
-                state|=GRADE_BLEND_CHANGED;
-            }
-            // The inner render fix cannot identify every substituted program.
-            // Keep its opaque depth tie policy during the temporary draw.
-            enum { LESS=2, LEQUAL=4 };
-            if(s->depth && s->depth_mode[2]==LEQUAL){
-                uint8_t depth[sizeof(s->depth_mode)];
-                copy_bytes(depth,s->depth_mode,sizeof(depth));
-                depth[2]=LESS;
-                game_depth_state(s->command,depth);
-                state|=BLEND_STRICT_DEPTH;
-            }
-        }
         if(world){
             game_uniform(s->command,1,SCENE_BIND,(uintptr_t)scene_parameters(),sizeof(scene_buffers[0]));
             state|=BLEND_SCENE;
@@ -965,19 +933,24 @@ static unsigned bind_translucent_grade(const State *s)
 static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
 {
     State *s=state_for(command);
+    if(!s){draw_elements(command,draw,with_base);return;}
     if(atx_active && __atomic_load_n(&atx_dirty,__ATOMIC_ACQUIRE))atx_sync();
-    if(s) draw->vertices=s->first_vertex.gpu;
+    draw->vertices=s->first_vertex.gpu;
     observe_sun(s);
     observe_depth_copy(s,draw->count);
     bool ambient_occlusion=false;
     unsigned mapped=0;
-    FlatVariant kind=begin_toon(s,draw,with_base,&ambient_occlusion,&mapped);
-    unsigned translucent_grade=kind==FLAT_VARIANTS?bind_translucent_grade(s):0;
-    bool two_sided=!translucent_grade && kind!=SAVE_PREVIEW_FLAT && bind_two_sided(s,kind==WORLD_FLAT,draw);
+    const struct FixProgram *fix=find_fix_program(s->program);
+    unsigned scene=active_scene();
+    bool translucent=scene && repaired_blend(s,fix);
+    unsigned fixes=begin_render_fix(s,fix,draw,scene,translucent);
+    FlatVariant kind=fixes&FIX_CASTER?FLAT_VARIANTS:begin_toon(s,draw,with_base,&ambient_occlusion,&mapped,fix);
+    unsigned translucent_grade=kind==FLAT_VARIANTS && !(fixes&FIX_CASTER)?bind_translucent_grade(s):0;
+    bool exposure=scene && !(fixes&FIX_CASTER) && kind==FLAT_VARIANTS && !translucent_grade &&
+                  bind_flat_exposure(s,fix,translucent);
     draw_elements(command,draw,with_base);
-    if(two_sided || (translucent_grade&GRADE_TWO_SIDED)) game_polygon(command,s->polygon);
+    if(exposure) end_flat_exposure(s);
     if(translucent_grade){
-        if(translucent_grade&BLEND_STRICT_DEPTH) game_depth_state(command,s->depth_mode);
         if(translucent_grade&BLEND_RECEIVER){
             game_attrib(command,s->attrib_count,s->attrib);
             game_texture(command,1,SUN_TEXTURE,s->texture_handle[SUN_TEXTURE]);
@@ -985,12 +958,12 @@ static void render_elements(uintptr_t command,DrawGeometry *draw,bool with_base)
         }
         if(translucent_grade&BLEND_SCENE)
             game_uniform(command,1,SCENE_BIND,s->scene.gpu,s->scene.size);
-        if(translucent_grade&GRADE_BLEND_CHANGED) game_blend(command,s->blend_mode);
         game_uniform(command,1,OPTIONS_BIND,s->options.gpu,s->options.size);
         game_bind_program(command,s->program,s->stages);
     }
     end_toon(s,kind,ambient_occlusion,mapped);
-    capture_contour(s,draw,with_base,(kind!=FLAT_VARIANTS?ATX_FLAT:0)|(two_sided?ATX_TWO_SIDED:0));
+    end_render_fix(s,fixes);
+    capture_contour(s,draw,with_base,(kind!=FLAT_VARIANTS?ATX_FLAT:0)|(fixes&FIX_SIDES?ATX_TWO_SIDED:0));
 }
 
 static void elements(uintptr_t command,int mode,int type,int count,uint64_t address)

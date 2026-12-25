@@ -15,3 +15,4 @@ shutil.copyfile(src/"mod.ini",mod/"mod.ini")
 shutil.copytree(src/"defaults",mod/"defaults",dirs_exist_ok=True)
 (out/"enabled.txt").write_text("anime-toon\n",encoding="ascii")
 print(mod)
+

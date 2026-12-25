@@ -108,3 +108,4 @@ static void bind_ambient_occlusion(const State *s,uint64_t handle,FlatVariant ki
         trace("[Anime Toon] Character depth active (AO %u, sun shadow %u)",(unsigned)(!options[SO_ONLY] && options[SO_AO_STRENGTH]>0),(unsigned)receiver);
     }
 }
+

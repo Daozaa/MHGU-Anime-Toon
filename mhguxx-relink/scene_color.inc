@@ -10,6 +10,7 @@ static bool grade_observed, bloom_observed, threshold_observed;
 static float grade_inverse[3][4], gamma_inverse[3], bloom_strength, bloom_threshold;
 static uintptr_t graded_target;
 static unsigned scene_height, overlay_count;
+static void advance_render_fix(unsigned scene);
 static struct { float gain[3], offset[3]; } screen_rows[SC_ROW_COUNT];
 
 static void register_scene_program(uintptr_t program,const uint32_t *shader)
@@ -287,6 +288,9 @@ static void present(uintptr_t queue,uintptr_t window,int texture)
         p[SC_BLOOM_RESPONSE]=-bloom/(1.f+bloom);
         p[SC_INPUT_LIMIT]=grade_observed?0.50f:1.f;
         p[SC_COMPOSITE_LIMIT]=0.95f-reserve;
+        // Render Fix v2's highlight shoulder, in the stock half-range.
+        p[SC_FLAT_KNEE]=0.50f*(0.935f-reserve)-0.10f;
+        p[SC_FLAT_SHOULDER]=grade_observed?10.f-1.f/(0.50f-p[SC_FLAT_KNEE]):0.f;
         for(unsigned c=0;c<3;c++){
             p[SC_GAMMA+c]=grade_observed?gamma_inverse[c]:1.f;
             for(unsigned i=0;i<4;i++)
@@ -315,7 +319,7 @@ static void present(uintptr_t queue,uintptr_t window,int texture)
     scene_key=active_scene();
     if(fog_key!=scene_key) fog_key=0;
     if(air_key!=scene_key) air_key=0;
-    advance_geometry(scene_key);
+    advance_render_fix(scene_key);
     __atomic_store_n(&scene_slot,next,__ATOMIC_RELEASE);
     grade_observed=bloom_observed=threshold_observed=false;
     graded_target=0;

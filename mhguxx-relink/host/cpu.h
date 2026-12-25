@@ -81,3 +81,5 @@ typedef uint8_t __attribute__((may_alias)) u8a;
 #define ST64(a, x) (*(u64u *)G2H(a) = (uint64_t)(x))
 #define STF(a, x)  (*(f32u *)G2H(a) = (x))
 #define STD(a, x)  (*(f64u *)G2H(a) = (x))
+
+

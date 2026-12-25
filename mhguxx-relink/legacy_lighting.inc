@@ -26,6 +26,7 @@ _Static_assert(SO_BLOOM_TINT+2<OPTION_WORDS,"lighting parameters fit alongside r
 enum SceneOption {
     SC_ACTIVE=0, SC_GAIN=1, SC_BLOOM_START=2, SC_BLOOM_RESPONSE=3,
     SC_GAMMA=4, SC_INVERSE=8, SC_HEIGHT_INV=20, SC_COMPOSITE_LIMIT=21, SC_INPUT_LIMIT=22,
+    SC_FLAT_KNEE=23, SC_FLAT_SHOULDER=24,
     SC_ROWS=32, SC_ROW_COUNT=16,
 };
 
@@ -76,6 +77,7 @@ static void grade_character(uint64_t *out,unsigned *n)
 }
 
 static void finish_color(uint64_t *out,unsigned *n,bool transparent);
+static void resolve_scene_color(uint64_t *out,unsigned *n);
 
 static void shade_fragment(uint64_t *out,unsigned *n,bool ambient_occlusion,bool mapped_normal,bool material)
 {
@@ -330,7 +332,7 @@ static void shade_translucent(uint64_t *out,unsigned *n,bool receiver)
 
 static void finish_color(uint64_t *out,unsigned *n,bool transparent)
 {
-    enum { LEN=10,TEMP=11,BAND_POS=24,RAMP_INDEX=25,RAMP_FRACTION=26,TINTED=31,A=35,B=36 };
+    enum { LEN=10,TEMP=11,A=35,B=36 };
 #define F(w) emit(out,n,(w))
     // Compress the highlight peak with a continuous knee. Scale all channels
     // equally to retain colored fabric and skin hue as highlights approach white.
@@ -353,6 +355,14 @@ static void finish_color(uint64_t *out,unsigned *n,bool transparent)
         finish_skip(out,*n,ungraded);
     }else grade_character(out,n);
 
+    resolve_scene_color(out,n);
+#undef F
+}
+
+static void resolve_scene_color(uint64_t *out,unsigned *n)
+{
+    enum { TEMP=11,BAND_POS=24,RAMP_INDEX=25,RAMP_FRACTION=26,TINTED=31,A=35,B=36 };
+#define F(w) emit(out,n,(w))
     // Undo the observed screen overlays before the game's scene resolve.
     // The final row is duplicated so the interpolation is valid at the edge.
     F(SCENE_LOAD(TEMP,SC_ACTIVE)); F(CMP(2,0,TEMP,255)); F(PRED(EXIT,0));

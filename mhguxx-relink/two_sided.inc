@@ -16,7 +16,6 @@ static unsigned geometry_bucket(const DrawGeometry *d)
     return ((d->indices>>4)^(d->vertices>>5)^d->count^d->base)&255;
 }
 static unsigned geometry_count[2], geometry_frame, geometry_scene;
-static bool preserve_equipment_sides;
 static unsigned active_scene(void);
 
 static void channel_state(uintptr_t command,const uint8_t *values)
@@ -45,13 +44,12 @@ static bool same_draw(const DrawGeometry *a,const DrawGeometry *b)
            a->type==b->type && a->count==b->count && a->base==b->base;
 }
 
-static bool is_toon_geometry(const State *s,bool shaded,const DrawGeometry *draw)
+static bool is_two_sided_geometry(const State *s,bool equipment_color,const DrawGeometry *draw)
 {
     if(!draw->indices || !draw->vertices) return false;
-    if(shaded){
+    if(equipment_color){
         unsigned slot=s->atlas_slot[0];
-        // Carry the patch across the temporary Toon program substitution.
-        if(!(atx_tags(slot)&TWO_SIDED_OWNERS) || s->color_mask!=15) return false;
+        if(!slot || slot>=REGISTER_SLOTS || !(player_texture[slot]&TWO_SIDED_OWNERS) || s->color_mask!=15) return false;
         unsigned *used=&geometry_count[geometry_frame];
         if(*used<sizeof(toon_geometry[0])/sizeof(toon_geometry[0][0])){
             uint8_t *head=&geometry_heads[geometry_frame][geometry_bucket(draw)];
@@ -65,33 +63,28 @@ static bool is_toon_geometry(const State *s,bool shaded,const DrawGeometry *draw
     unsigned previous=geometry_frame^1;
     unsigned link=geometry_heads[previous][geometry_bucket(draw)];
     if(!link || geometry_scene!=active_scene()) return false;
-    unsigned owners=__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE)&TWO_SIDED_OWNERS;
     while(link){
         const ToonGeometry *entry=&toon_geometry[previous][link-1];
         link=entry->next;
-        if((atx_tags(entry->albedo_slot)&owners) && same_draw(&entry->draw,draw))
+        if((player_texture[entry->albedo_slot]&TWO_SIDED_OWNERS) && same_draw(&entry->draw,draw))
             return true;
     }
     return false;
 }
 
-static bool bind_two_sided(const State *s,bool shaded,const DrawGeometry *draw)
+static bool bind_two_sided(const State *s,bool eligible)
 {
     enum { CULL_BACK=2 };
-    if(!preserve_equipment_sides || !s || !s->depth_test ||
-       (!shaded && (!s->polygon_bound || s->polygon[0]!=CULL_BACK)) ||
-       !(__atomic_load_n(&enabled_owners,__ATOMIC_ACQUIRE)&TWO_SIDED_OWNERS) ||
-       !is_toon_geometry(s,shaded,draw) || !s->polygon_bound || s->polygon[0]!=CULL_BACK)
+    if(!eligible || !s->depth_test || !s->polygon_bound || s->polygon[0]!=CULL_BACK)
         return false;
 
     uint8_t polygon[]={0,s->polygon[1],s->polygon[2],s->polygon[3]};
     game_polygon(s->command,polygon);
     static unsigned logged;
-    unsigned pass=shaded?1:s->colors?2:4;
+    unsigned pass=s->colors?(s->blend?8:s->color_mask==4?2:1):4;
     if(!(logged&pass)){
         logged|=pass;
-        trace("[Anime Toon] Preserved two-sided equipment geometry in the %s pass",
-                        shaded?"color":s->colors?"screen shadow":"depth");
+        trace("[Character Render Fix] Two-sided equipment draw (pass %u)",pass);
     }
     return true;
 }

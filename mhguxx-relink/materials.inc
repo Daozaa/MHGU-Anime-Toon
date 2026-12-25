@@ -141,3 +141,4 @@ static void register_player_materials(const uint32_t *mrl)
         }
     }
 }
+

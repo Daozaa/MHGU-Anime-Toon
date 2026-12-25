@@ -183,3 +183,4 @@ STATE(blend_state)
 #undef ENTER
 #undef NV
 #undef LOHI
+

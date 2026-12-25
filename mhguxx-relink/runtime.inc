@@ -192,3 +192,5 @@ static uint32_t object_addr(const void *obj){
 static uint32_t new_object(void *obj){
     uint32_t addr=reserve(256);memcpy(obj,&addr,4);return addr;
 }
+
+

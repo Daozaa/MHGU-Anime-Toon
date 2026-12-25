@@ -8,9 +8,9 @@ p.add_argument("--build",type=Path,default=src/"out")
 p.add_argument("--dist",type=Path,default=src/"dist")
 args=p.parse_args()
 args.dist.mkdir(parents=True,exist_ok=True)
-release="MHGUXX_Anime_Toon_v10.0.0-beta.4_Relink_Win64"
+release="MHGUXX_Anime_Toon_v10.0.0-beta.5_Relink_Win64"
 plugin=Path("runtime_mods/anime-toon")
-common=['README.md','LICENSE','Install.ps1','Install.cmd']
+common=['README.md','LICENSE','CHARACTER-RENDER-FIX-LICENSE.txt','Install.ps1','Install.cmd']
 defaults=[f.relative_to(src) for f in (src/'defaults').iterdir() if f.suffix in ('.txt','.bin')]
 dll=args.build/plugin/'anime_toon.dll'
 assert dll.read_bytes()[:2]==b'MZ'
@@ -32,3 +32,4 @@ for suffix in ['', '_source']:
         assert len(z.namelist())==len(set(z.namelist()))
         assert not any('/data/' in f or f.endswith(('.nro','enabled.txt')) for f in z.namelist())
     print(path,path.stat().st_size,hashlib.sha256(path.read_bytes()).hexdigest())
+

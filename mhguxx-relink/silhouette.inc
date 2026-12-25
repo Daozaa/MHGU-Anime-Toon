@@ -837,3 +837,4 @@ static void composite_silhouette(const State *s,int mode,int first,int count)
         break;
     }
 }
+
