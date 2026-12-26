@@ -1,4 +1,4 @@
-// MHGUXX-Relink, Windows x64. Keep host pointers out of the game's 32-bit structs.
+// MHGUXX-Relink, 64-bit native hosts. Keep host pointers out of the game's 32-bit structs.
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
@@ -6,9 +6,9 @@
 #include "host/mod_native.h"
 #include "host/mod_native_resources.h"
 #include "host/cpu.h"
+#include "host/platform.h"
+#include "host/wardrobe_assets.h"
 
-__declspec(dllimport) void * __stdcall GetModuleHandleA(const char *);
-__declspec(dllimport) void * __stdcall GetProcAddress(void *,const char *);
 static const RmHostApi *api;
 static RmHostApi rm;
 static char error_text[256];
@@ -41,10 +41,31 @@ static bool bind_api(const RmHostApi *a){
 }
 // Use private assets for stock parameters and the launcher's layered RomFS for maps.
 static _Thread_local struct { uint8_t *data; size_t size,offset; bool local; } files[4];
-typedef int (*WardrobeRead)(unsigned,const char *,void *,unsigned);
-static WardrobeRead wardrobe_reader(void){
-    void *dll=GetModuleHandleA("hunter_wardrobe.dll");
-    return dll?(WardrobeRead)GetProcAddress(dll,"hw_asset_read_v1"):NULL;
+static HwVisitV2 wardrobe_visit;
+static HwReadV1 wardrobe_read;
+static RmNativeQueryInterfaceFn query_native;
+
+// Resolve tables on the game thread. The provider publishes file readers
+// which borrow data only for the duration of a call. Its module stays loaded
+// until the host has stopped drawing and begun Runtime Mods shutdown.
+static void refresh_wardrobe_assets(void){
+    HwVisitV2 visit=NULL;
+    HwReadV1 read=NULL;
+    if(query_native){
+        const RmInterfaceQuery query={sizeof query,1,HW_ASSET_PROVIDER,HW_ASSET_INTERFACE,
+                                      HW_ASSET_INTERFACE_ABI,sizeof(HwAssetService)};
+        const HwAssetService *service=(const HwAssetService *)query_native(&query);
+        if(service){visit=service->visit;read=service->read;}
+    }
+#ifdef _WIN32
+    // beta.6 and older Windows Wardrobe builds export these symbols directly.
+    if(!visit && !read && rm.mod_loaded(api,HW_ASSET_PROVIDER)){
+        visit=(HwVisitV2)loaded_symbol("hunter_wardrobe.dll","hw_asset_visit_v2");
+        read=(HwReadV1)loaded_symbol("hunter_wardrobe.dll","hw_asset_read_v1");
+    }
+#endif
+    __atomic_store_n(&wardrobe_read,read,__ATOMIC_RELEASE);
+    __atomic_store_n(&wardrobe_visit,visit,__ATOMIC_RELEASE);
 }
 static unsigned igImFileOpen(const char *path,const char *mode){
     (void)mode;
@@ -55,7 +76,7 @@ static unsigned igImFileOpen(const char *path,const char *mode){
     const char *base="app:/nativeNX/anime_toon/";
     bool local=false;
     if(!strncmp(path,"hw:/",4)){
-        WardrobeRead read_asset=wardrobe_reader();
+        HwReadV1 read_asset=__atomic_load_n(&wardrobe_read,__ATOMIC_ACQUIRE);
         if(!read_asset)return 0;
         char *tail=NULL; unsigned id=strtoul(path+4,&tail,10);
         if(!id || *tail!='/')return 0;

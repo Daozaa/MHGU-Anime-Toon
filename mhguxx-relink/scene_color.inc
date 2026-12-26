@@ -11,7 +11,7 @@ static float grade_inverse[3][4], gamma_inverse[3], bloom_strength, bloom_thresh
 static uintptr_t graded_target;
 static unsigned scene_height, overlay_count;
 static void advance_render_fix(unsigned scene);
-static struct { float gain[3], offset[3]; } screen_rows[SC_ROW_COUNT];
+static struct { float gain[3], offset[3], white[3]; } screen_rows[SC_ROW_COUNT];
 
 static void register_scene_program(uintptr_t program,const uint32_t *shader)
 {
@@ -122,6 +122,7 @@ static void reset_rows(void)
         for(unsigned c=0;c<3;c++){
             screen_rows[i].gain[c]=1.f;
             screen_rows[i].offset[c]=0.f;
+            screen_rows[i].white[c]=1.f;
         }
     }
     overlay_count=0;
@@ -205,8 +206,12 @@ static void observe_overlay(const State *s,int first)
         for(unsigned c=0;c<3;c++){
             float rgb=(top[c]+t*((float)bottom[c]-top[c]))/510.f;
             float gain=(add?1.f:1.f-a)+(multiply?rgb:0.f);
+            float offset=multiply?0.f:rgb*a;
             screen_rows[row].gain[c]*=gain;
-            screen_rows[row].offset[c]=screen_rows[row].offset[c]*gain+(multiply?0.f:rgb*a);
+            screen_rows[row].offset[c]=screen_rows[row].offset[c]*gain+offset;
+            // Propagate the brightest representable colour through every blend.
+            // A later dark gradient cannot undo an earlier saturated highlight.
+            screen_rows[row].white[c]=scene_clamp(screen_rows[row].white[c]*gain+offset,0.f,1.f);
         }
     }
     overlay_count++;
@@ -301,11 +306,14 @@ static void present(uintptr_t queue,uintptr_t window,int texture)
             float luma=0.2126f*screen_rows[row].gain[0]+0.7152f*screen_rows[row].gain[1]+
                        0.0722f*screen_rows[row].gain[2];
             float fallback=scene_clamp(1.f/scene_clamp(luma,0.35f,2.5f),0.58f,1.24f);
+            float white=1.f;
             for(unsigned c=0;c<3;c++){
+                if(screen_rows[row].white[c]<white)white=screen_rows[row].white[c];
                 float inv=1.f/scene_clamp(screen_rows[row].gain[c],0.22f,2.5f);
                 p[SC_ROWS+8*i+c]=grade_observed?inv:fallback;
                 p[SC_ROWS+8*i+4+c]=grade_observed?-screen_rows[row].offset[c]*inv:0.f;
             }
+            p[SC_ROWS+8*i+3]=grade_observed?1.f/scene_clamp(white,0.22f,1.f)-1.f:0.f;
         }
         if(!logged){
             logged=true;

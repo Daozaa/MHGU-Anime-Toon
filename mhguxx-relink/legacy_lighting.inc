@@ -27,7 +27,7 @@ enum SceneOption {
     SC_ACTIVE=0, SC_GAIN=1, SC_BLOOM_START=2, SC_BLOOM_RESPONSE=3,
     SC_GAMMA=4, SC_INVERSE=8, SC_HEIGHT_INV=20, SC_COMPOSITE_LIMIT=21, SC_INPUT_LIMIT=22,
     SC_FLAT_KNEE=23, SC_FLAT_SHOULDER=24,
-    SC_ROWS=32, SC_ROW_COUNT=16,
+    SC_ROWS=32, SC_ROW_COUNT=33,
 };
 
 static void dot_option(uint64_t *out,unsigned *n,unsigned dest,unsigned a,unsigned b)
@@ -370,6 +370,15 @@ static void resolve_scene_color(uint64_t *out,unsigned *n)
     F(SCENE_MUL(BAND_POS,BAND_POS,SC_HEIGHT_INV)); F(SAT(BAND_POS,BAND_POS));
     F(IMUL(BAND_POS,BAND_POS,SC_ROW_COUNT-1.f)); F(F2I(RAMP_INDEX,BAND_POS));
     F(I2F(TEMP,RAMP_INDEX)); F(SUB(RAMP_FRACTION,BAND_POS,TEMP)); F(SHL5(RAMP_INDEX,RAMP_INDEX));
+    // Each UNORM overlay can clip before the next one darkens the screen.
+    // Compress highlights in the desired final RGB, before the inverse affine
+    // transform. x/(1+k*x) has unit slope at black and maps white to 1/(1+k).
+    // Use a single scale for all channels to preserve hue, including on cloth.
+    F(SCENE_ROW_LOAD(A,RAMP_INDEX,3)); F(SCENE_ROW_LOAD(B,RAMP_INDEX,11));
+    F(SUB(B,B,A)); F(FMA(A,RAMP_FRACTION,B,A));
+    F(MAX(B,0,1)); F(MAX(B,B,2)); F(IADD(TEMP,255,1.f));
+    F(FMA(A,A,B,TEMP)); F(RCP(A,A));
+    for(unsigned c=0;c<3;c++) F(MUL(c,c,A));
     for(unsigned c=0;c<3;c++){
         for(unsigned part=0;part<2;part++){
             unsigned off=c+4*part;

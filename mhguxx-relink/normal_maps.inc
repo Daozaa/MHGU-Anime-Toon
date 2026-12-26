@@ -148,7 +148,6 @@ static bool valid_normal_header(const NormalHeader *header,uint64_t file_size,bo
 
 #include "wardrobe.inc"
 typedef int (*AssetConsumer)(void*,const void*,uint32_t);
-typedef int (*WardrobeVisit)(uint32_t,const char*,AssetConsumer,void*);
 typedef struct { const char *name,*path; bool material; unsigned slot; } MapRequest;
 static struct {char name[64]; bool material; unsigned slot;} aliases[512];
 static unsigned alias_count, map_failures, direct_views;
@@ -239,8 +238,7 @@ static unsigned load_model_map(const char *name,bool material){
     if(!sidecar(path,name,material))return 0;
     MapRequest req={name,path,material,0};
     if(!strncmp(path,"hw:/",4)){
-        void *dll=GetModuleHandleA("hunter_wardrobe.dll");
-        WardrobeVisit visit=dll?(WardrobeVisit)GetProcAddress(dll,"hw_asset_visit_v2"):NULL;
+        HwVisitV2 visit=__atomic_load_n(&wardrobe_visit,__ATOMIC_ACQUIRE);
         if(visit){
             char *tail;
             unsigned index=strtoul(path+4,&tail,10);

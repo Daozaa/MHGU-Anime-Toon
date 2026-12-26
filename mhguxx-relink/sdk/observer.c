@@ -4,8 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "../host/mod_native.h"
-__declspec(dllimport) void * __stdcall GetModuleHandleA(const char *);
-__declspec(dllimport) void * __stdcall GetProcAddress(void *,const char *);
+#include "../host/platform.h"
 static const RmHostApi *api;
 static void (*write_log)(const RmHostApi *,int,const char *);
 static void drawn(const AtxMaterial *m,uint32_t flags){
@@ -28,15 +27,17 @@ RM_NATIVE_EXPORT int rmod_init(const RmHostApi *a){
         memcpy(&write_log,(const char*)a+offsetof(RmHostApi,log)+6*sizeof(void*),sizeof write_log);
     else return -1;
     api=a;
-    RmNativeQueryInterfaceFn find=(void*)GetProcAddress(GetModuleHandleA(NULL),"rm_native_query_interface");
+    RmNativeQueryInterfaceFn find=(void*)host_symbol("rm_native_query_interface");
     if(find){
         RmInterfaceQuery q={sizeof q,1,"anime-toon","anime-toon.register",1,sizeof(AtxService)};
         const AtxService *service=(const AtxService*)find(&q);
         return service && service->attach?service->attach(anime_toon_extension_v1):-1;
     }
-    void *host=GetModuleHandleA("anime_toon.dll");
-    if(!host)return -1;
-    AtxRegister reg=(AtxRegister)GetProcAddress(host,"anime_toon_register_v1");
+#ifdef _WIN32
+    AtxRegister reg=(AtxRegister)loaded_symbol("anime_toon.dll","anime_toon_register_v1");
     return reg?reg(anime_toon_extension_v1):-1;
+#else
+    return -1;
+#endif
 }
 

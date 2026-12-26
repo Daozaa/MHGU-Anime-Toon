@@ -1,6 +1,6 @@
 # MHGU Anime Toon
 
-**Windows MHGUXX-Relink 版** · [下载 v10.0.0-beta.5 预发布版](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v10.0.0-beta.5) · [安装说明和源码](mhguxx-relink/README.md)
+**MHGUXX-Relink · Windows x64 / Android ARM64** · [下载 v10.0.0-beta.7](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v10.0.0-beta.7) · [安装说明和源码](mhguxx-relink/README.md)
 
 给兼容平光材质的角色 Mod 加上可调卡通光照。光照方向随镜头转动，支持亮暗、过渡、渐变配色、暗部透色、描边光和丝绸高光调节。
 

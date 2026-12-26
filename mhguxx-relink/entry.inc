@@ -81,8 +81,13 @@ static void material_after(RmCallHandle *call,const RmHostApi *a,void *user){
     register_player_materials(guest_ptr(LD32(obj+25*4)));
 }
 
+RM_NATIVE_EXPORT int anime_toon_close_panel_v1(void);
 static void panel_cb(const RmHostApi *a,void *u){
-    (void)a;(void)u;panel_tick=4;draw_panel();end_group();panel_padding(1);
+    (void)a;(void)u;
+#ifdef __ANDROID__
+    if(rm.ui_button(a,"返回设置")){anime_toon_close_panel_v1();return;}
+#endif
+    panel_tick=4;draw_panel();end_group();panel_padding(1);
 }
 RM_NATIVE_EXPORT int anime_toon_close_panel_v1(void){
     if(!api || !panel_id || rm.ui_panel_remove(api,panel_id))return 0;
@@ -96,13 +101,20 @@ static void show_panel(const RmHostApi *a,void *u){
     if(panel_id && panel_focus && panel_focus(a,panel_id,1))return;
     if(anime_toon_close_panel_v1())return;
     close_peer("hunter-wardrobe","hunter_wardrobe.dll","hw_close_panel_v1");
+    close_peer("better-camera","better_camera.dll","better_camera_close_panel_v1");
     reset_armed=false;confirm_slot=-1;expanded=NULL;
-    if(rm.ui_panel_add_ex(a,panel_focus?"Anime Toon 10   F1 切换   Esc 返回###ToonEditor":"Anime Toon 10 · Relink###DazeModPanel",panel_cb,NULL,1,1,8,24,1,panel_focus?354:286,650,&panel_id))
+#ifdef __ANDROID__
+    const char *title="Anime Toon 10###ToonEditor";
+#else
+    const char *title=panel_focus?"Anime Toon 10   F1 切换   Esc 返回###ToonEditor":"Anime Toon 10 · Relink###DazeModPanel";
+#endif
+    if(rm.ui_panel_add_ex(a,title,panel_cb,NULL,1,1,8,24,1,panel_focus?354:286,650,&panel_id))
         trace("Could not open settings: %s",rm.last_error(a));
     else if(panel_focus)panel_focus(a,panel_id,1);
 }
 static void frame_cb(const RmHostApi *a,void *u,const char *event,double dt){
     (void)u;(void)event;
+    refresh_wardrobe_assets();
     if(panel_focus){
         if(panel_id && !panel_focus(a,panel_id,0))panel_id=0;
     }else if(menu_back())anime_toon_close_panel_v1();
@@ -136,17 +148,17 @@ RM_NATIVE_EXPORT const RmInterfaceHeader *rmod_query_interface(const char *name,
 RM_NATIVE_EXPORT const char *rmod_last_error(void){return error_text;}
 RM_NATIVE_EXPORT int rmod_init(const RmHostApi *a){
     if(!bind_api(a))return -1;
-    trace("Anime Toon 10.0.0-beta.5 / Runtime Mods native ABI v%u, size %u",a->version,a->size);
+    trace("Anime Toon 10.0.0-beta.7 / Runtime Mods native ABI v%u, size %u",a->version,a->size);
     main_text=rm.game_base(a);
     uint32_t first=0;
     if(main_text!=0x200000 || rm.guest_read_u32(a,main_text+0xB4570C,&first) ||
        first!=0xE92D4FF0 || LD32(main_text+0xB45710)!=0xE24DD024){
         snprintf(error_text,sizeof error_text,"Unexpected GU material loader: %x, %x",main_text,first);return -1;
     }
-    void *module=GetModuleHandleA(NULL);
-    arena_stats=(RmNativeGuestArenaStatsFn)GetProcAddress(module,"rm_native_guest_arena_stats");
-    lookup=(void*)GetProcAddress(module,"hle_lookup_impl");
-    register_fn=(void*)GetProcAddress(module,"hle_register");
+    query_native=(RmNativeQueryInterfaceFn)host_symbol("rm_native_query_interface");
+    arena_stats=(RmNativeGuestArenaStatsFn)host_symbol("rm_native_guest_arena_stats");
+    lookup=(void*)host_symbol("hle_lookup_impl");
+    register_fn=(void*)host_symbol("hle_register");
     if(!lookup || !register_fn){strcpy(error_text,"Relink NVN exports unavailable");return -1;}
 #define RESOLVE(name) if(!(nv_##name=lookup("nvn"#name))){strcpy(error_text,"Missing nvn"#name);return -1;}
     NVN_LIST(RESOLVE)

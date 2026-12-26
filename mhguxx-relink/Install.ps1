@@ -32,7 +32,9 @@ if ($before -cnotmatch '(?m)^[ \t]*anime-toon[ \t]*(?:[#;].*)?\r?$') {
 }
 [IO.Directory]::CreateDirectory((Join-Path $dest 'defaults')) | Out-Null
 if ((Resolve-Path -LiteralPath $src).Path -ne (Resolve-Path -LiteralPath $dest).Path) {
-    foreach ($rel in 'mod.ini','anime_toon.dll','defaults\settings.bin','defaults\profiles.bin','defaults\atmosphere.bin','defaults\shadow_lights.bin','defaults\hunter_light.bin','defaults\bloom.bin','defaults\ramp.txt') {
+    $files = @('mod.ini','anime_toon.dll','defaults\settings.bin','defaults\profiles.bin','defaults\atmosphere.bin','defaults\shadow_lights.bin','defaults\hunter_light.bin','defaults\bloom.bin','defaults\ramp.txt')
+    if (Test-Path -LiteralPath (Join-Path $src 'libanime_toon.so') -PathType Leaf) { $files += 'libanime_toon.so' }
+    foreach ($rel in $files) {
         $to = Join-Path $dest $rel
         if ($rel -eq 'defaults\ramp.txt' -and (Test-Path -LiteralPath $to)) {continue}
         Copy-Item -LiteralPath (Join-Path $src $rel) -Destination $to -Force

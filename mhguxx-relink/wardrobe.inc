@@ -35,7 +35,8 @@ static bool sidecar(char *path,const char *name,bool material)
             unsigned v=name[j]-'0'; if(v>9)return false;
             id=id*10+v;
         }
-        if(wardrobe_reader()){
+        if(__atomic_load_n(&wardrobe_visit,__ATOMIC_ACQUIRE) ||
+           __atomic_load_n(&wardrobe_read,__ATOMIC_ACQUIRE)){
             snprintf(native,sizeof native,"hw:/%u/",id);
             root=native;
         }else root=outfit_dir(id);

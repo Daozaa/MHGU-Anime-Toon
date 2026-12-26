@@ -6,6 +6,7 @@
 // settings panels and maintain a minimum content width in auto-resize mode.
 static int padding_texture;
 static float legacy_scale(void){
+#ifdef _WIN32
     static void *(*focus)(void);
     static bool (*size)(void*,int*,int*);
     static bool checked;
@@ -22,6 +23,9 @@ static float legacy_scale(void){
     static float scale=1;
     if(window && size && size(window,&w,&h) && h>0)scale=h>720?h/720.f:1.f;
     return scale;
+#else
+    return 1.f;
+#endif
 }
 static void panel_padding(float h){
     if(!padding_texture){
@@ -39,14 +43,17 @@ typedef struct {
     int (*close)(void);
 } PanelControls;
 static void close_peer(const char *id,const char *dll,const char *symbol){
-    RmNativeQueryInterfaceFn find=(RmNativeQueryInterfaceFn)GetProcAddress(GetModuleHandleA(NULL),"rm_native_query_interface");
+    RmNativeQueryInterfaceFn find=(RmNativeQueryInterfaceFn)host_symbol("rm_native_query_interface");
     if(find){
         RmInterfaceQuery q={sizeof q,1,id,"settings.panel",1,sizeof(PanelControls)};
         const PanelControls *ctrl=(const PanelControls*)find(&q);
         if(ctrl && ctrl->close)ctrl->close();
     }else{
-        void *peer=GetModuleHandleA(dll);
-        int (*close_peer_panel)(void)=peer?(void*)GetProcAddress(peer,symbol):NULL;
+#ifdef _WIN32
+        int (*close_peer_panel)(void)=(void *)loaded_symbol(dll,symbol);
         if(close_peer_panel)close_peer_panel();
+#else
+        (void)dll;(void)symbol;
+#endif
     }
 }
