@@ -213,7 +213,7 @@ static bool object_panel(void)
         changed|=slider(TOON_bounce,"%d%%");changed|=slider(TOON_scatter,"%d%%");
         changed|=slider(TOON_warm,"%d%%");
         changed|=igCombo_Str("渐变配色",&values[TOON_palette],"冷紫\0暖色\0自定义\0关闭\0",4);
-        if(values[TOON_palette]==2 && !has_custom_ramp)igTextUnformatted("请填写随包提供的 ramp.txt",0);
+        if(values[TOON_palette]==2 && !has_custom_ramp)igTextUnformatted("请检查 defaults/ramp.txt 的颜色格式",0);
         if(values[TOON_palette]!=3)changed|=slider(TOON_ramp,"%d%%");
     }else if(object_page==2){
         changed|=slider(TOON_rim,"%d%%");

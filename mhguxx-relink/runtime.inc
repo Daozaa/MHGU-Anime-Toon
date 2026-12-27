@@ -87,7 +87,9 @@ static unsigned igImFileOpen(const char *path,const char *mode){
         local=true;
     }else if(!strncmp(path,base,strlen(base)) && !strchr(path+strlen(base),'/')){
         char rel[160]; snprintf(rel,sizeof rel,"defaults/%s",path+strlen(base));
-        if(rm.asset_read(api,rel,&p,&n))return 0;
+        if(rm.asset_read(api,rel,&p,&n)){
+            if(strcmp(rel,"defaults/ramp.txt") || rm.asset_read(api,"defaults/ramp-example.txt",&p,&n))return 0;
+        }
     }else if(rm.romfs_read(api,path,&p,&n,32<<20))return 0;
     files[i]=(typeof(files[0])){p,(size_t)n,0,local};
     return i;
