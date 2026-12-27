@@ -23,25 +23,21 @@ static const char *outfit_dir(unsigned id)
 }
 static bool sidecar(char *path,const char *name,bool material)
 {
-    unsigned n=0,pos=0;
+    size_t n=0;
+    unsigned pos=0;
     while(n<64 && name[n])n++;
     if(n<5||n>=64||!name_equal(name+n-4,"_ATN"))return false;
     n-=4;
     const char *root="app:/nativeNX/";
     char native[32];
-    if(n>=6 && path_prefix(name+n-6,"_HW")){
-        unsigned id=0;
-        for(unsigned j=n-3;j<n;j++){
-            unsigned v=name[j]-'0'; if(v>9)return false;
-            id=id*10+v;
-        }
+    unsigned id=hw_resource_id(name,&n);
+    if(id){
         if(__atomic_load_n(&wardrobe_visit,__ATOMIC_ACQUIRE) ||
            __atomic_load_n(&wardrobe_read,__ATOMIC_ACQUIRE)){
             snprintf(native,sizeof native,"hw:/%u/",id);
             root=native;
         }else root=outfit_dir(id);
         if(!root)return false;
-        n-=6;
     }
     while(*root)path[pos++]=*root++;
     const char *sub=material?"anime_toon/masks/":"anime_toon/normals/";

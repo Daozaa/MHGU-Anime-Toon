@@ -71,17 +71,10 @@ static unsigned monster_texture_owner(const char *path)
 
 static unsigned wardrobe_group(const char *path)
 {
-    unsigned n=0;
-    while(n<64 && path[n])n++;
-    if(n>=4 && path_prefix(path+n-4,"_ATN"))n-=4;
-    if(n<6 || !path_prefix(path+n-6,"_HW"))return 0;
-    unsigned id=0;
-    for(unsigned i=n-3;i<n;i++){
-        unsigned c=path[i]-'0';
-        if(c>9)return 0;
-        id=10*id+c;
-    }
-    return id;
+    size_t n = strnlen(path, 64);
+    if (n == 64) return 0;
+    if (n >= 4 && path_prefix(path+n-4, "_ATN")) n -= 4;
+    return hw_resource_id(path, &n);
 }
 
 static void register_player_materials(const uint32_t *mrl)

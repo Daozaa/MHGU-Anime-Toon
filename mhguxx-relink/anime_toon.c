@@ -100,6 +100,7 @@ static unsigned atx_active;
 static void atx_queue(unsigned slot,const char *path,unsigned owner,unsigned flags,unsigned type,bool equip);
 static void atx_drop(unsigned slot);
 static unsigned atx_tags(unsigned slot);
+#include "resource_tag.h"
 #include "materials.inc"
 
 typedef struct { uint64_t gpu; unsigned size; } UniformRange;

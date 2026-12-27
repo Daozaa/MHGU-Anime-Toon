@@ -1,4 +1,4 @@
-# Anime Toon 10.0.0 · MHGUXX-Relink
+# Anime Toon 10.0.1 · MHGUXX-Relink
 
 GU 1.4.0 / 作者 BY_Daze／岛子乐
 
