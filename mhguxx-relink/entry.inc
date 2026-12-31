@@ -100,7 +100,7 @@ RM_NATIVE_EXPORT const RmInterfaceHeader *rmod_query_interface(const char *name,
 RM_NATIVE_EXPORT const char *rmod_last_error(void){return error_text;}
 RM_NATIVE_EXPORT int rmod_init(const RmHostApi *a){
     if(!bind_api(a))return -1;
-    trace("Anime Toon 10.1.1 / Runtime Mods native ABI v%u, size %u",a->version,a->size);
+    trace("Anime Toon 10.1.2 / Runtime Mods native ABI v%u, size %u",a->version,a->size);
     main_text=rm.game_base(a);
     uint32_t first=0;
     if(main_text!=0x200000 || rm.guest_read_u32(a,main_text+0xB4570C,&first) ||

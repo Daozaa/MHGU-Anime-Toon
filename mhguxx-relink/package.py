@@ -21,7 +21,7 @@ built = configparser.ConfigParser()
 manifest.read(src / "mod.ini", encoding="utf-8")
 built.read(args.build / plugin / "mod.ini", encoding="utf-8")
 entry = manifest["mod"]
-files = ["mod.ini", "anime_toon.dll"]
+files = ["mod.ini", "settings_groups.ini", "anime_toon.dll"]
 platform = "Win64"
 android = built["mod"].get("native_android_aarch64")
 if android:
@@ -39,7 +39,7 @@ for suffix in ['', '_source']:
     with ZipFile(path,'w',ZIP_DEFLATED,compresslevel=9) as z:
         if suffix:
             for f in common:z.write(src/f,f)
-            for f in ['build.py','build_targets.py','package.py','mod.ini','anime_toon.c','host/LICENSE','sdk/README.md','sdk/mod.ini','sdk/observer.c','sdk/anime_toon_ext.h',*defaults]:
+            for f in ['build.py','build_targets.py','package.py','mod.ini','settings_groups.ini','anime_toon.c','host/LICENSE','sdk/README.md','sdk/mod.ini','sdk/observer.c','sdk/anime_toon_ext.h',*defaults]:
                 z.write(src/f,f)
             for pat in ['*.inc','*.h','host/*.h']:
                 for f in sorted(src.glob(pat)):z.write(f,f.relative_to(src))

@@ -14,6 +14,7 @@ args = parser.parse_args()
 out = args.out.resolve() / "runtime_mods"
 mod = out / "anime-toon"
 build_runtime(src, mod, "anime_toon", args.zig, args.ndk)
+shutil.copy2(src / "settings_groups.ini", mod)
 shutil.copytree(src / "defaults", mod / "defaults", dirs_exist_ok=True)
 (out / "enabled.txt").write_text("anime-toon\n", encoding="ascii")
 print(mod)

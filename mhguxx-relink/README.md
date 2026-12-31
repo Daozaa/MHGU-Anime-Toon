@@ -1,8 +1,10 @@
-# Anime Toon 10.1.1 · MHGUXX-Relink
+# Anime Toon 10.1.2 · MHGUXX-Relink
 
 GU 1.4.0 / 作者 BY_Daze／岛子乐
 
 本版使用 Relink 原生 Runtime Mods。Windows x64 版已通过村庄和任务回归。双平台包另含 Android ARM64 预览库，已完成交叉编译，尚无 Android 实机验证。
+
+10.1.2 使用 Relink 的可展开设置分类。柔化、强度、渲染质量和自阴影开关直接显示，预设、材质遮罩、描边和分对象参数按类展开。使用尚未支持 `settings_groups.ini` 的 Relink 时，仍会显示原有的平铺设置页。
 
 ## 自阴影
 
