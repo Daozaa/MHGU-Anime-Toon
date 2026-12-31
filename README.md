@@ -1,6 +1,8 @@
 # MHGU Anime Toon
 
-**MHGUXX-Relink · Windows x64 / Android ARM64** · [下载 v10.0.0](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v10.0.0) · [安装说明和源码](mhguxx-relink/README.md)
+**MHGUXX-Relink · Windows x64 / Android ARM64** · [下载 v10.1.1](https://github.com/Daozaa/MHGU-Anime-Toon/releases/tag/v10.1.1) · [安装说明和源码](mhguxx-relink/README.md)
+
+Relink v10.1.1 可从「F1 → 模组 → 运行时模组 → Anime Toon → 设置」直接调节自阴影、预设和材质。适用于支持相应 Runtime Mods 接口的 Relink，推荐 Windows 1.1-preview。
 
 给兼容平光材质的角色 Mod 加上可调卡通光照。光照方向随镜头转动，支持亮暗、过渡、渐变配色、暗部透色、描边光和丝绸高光调节。
 

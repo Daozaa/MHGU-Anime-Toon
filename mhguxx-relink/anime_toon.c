@@ -22,8 +22,8 @@ typedef void (*Present)(uintptr_t, uintptr_t, int);
 typedef int (*SetShaders)(uintptr_t, int, const uint64_t *);
 typedef int (*InitProgram)(uintptr_t, uintptr_t);
 typedef void (*BindProgram)(uintptr_t, uintptr_t, unsigned);
-static const struct { const char *label; int low, high; } controls[] = {
-#define CONTROL(id,key,label,value,lo,hi) {label,lo,hi},
+static const struct { const char *key, *label; int low, high; } controls[] = {
+#define CONTROL(id,key,label,value,lo,hi) {key,label,lo,hi},
     TOON_CONTROLS(CONTROL)
 #undef CONTROL
 };
@@ -74,7 +74,7 @@ typedef struct {
 } Profiles;
 static const int32_t defaults_mask[3][3]={{45,70,18},{125,45,5},{180,130,0}};
 static Profiles profiles;
-static int editing, mask_preview;
+static int mask_preview;
 static unsigned active_masks, drawn_masks;
 _Static_assert(sizeof(Profiles)==644,"Profiles layout must match the shipped sidecar");
 static const char profiles_path[]="app:/nativeNX/anime_toon/profiles.bin";
@@ -90,8 +90,6 @@ static unsigned has_custom_ramp;
 static const char settings_path[]="app:/nativeNX/anime_toon/settings.bin";
 enum { TON6=0x364E4F54, TON7=0x374E4F54, TON8=0x384E4F54,
        AOC1=0x31434F41, AOC2=0x32434F41, AOC3=0x33434F41, AOC4=0x34434F41, AOC5=0x35434F41, AOC6=0x36434F41, AOC7=0x37434F41, AOC8=0x38434F41, AOC9=0x39434F41, AOCA=0x61434F41, AOCB=0x62434F41, AOCC=0x63434F41 };
-static unsigned dirty_frames;
-static int save_status;
 
 static void register_normal_model(unsigned,const char *,const uint8_t *,unsigned);
 #define ATX_RELINK_DISCOVERY
@@ -1073,7 +1071,7 @@ static void make_parameters(float *p,const int32_t *settings,int quality_global,
     p[SO_AIR_AUTO]=fx.v[AIR_AUTO]*.01f;
     p[SO_AIR_START]=fx.v[AIR_START];
     p[SO_LIT]=fx.v[SELF_ON]?(light.lit-100)*.01f:0.f;
-    p[SO_SHADOW_ACTIVE]=fx.v[SELF_ON] && (fx.v[SELF_AMOUNT] || light.lit!=100);
+    p[SO_SHADOW_ACTIVE]=fx.v[SELF_ON] && ((fx.v[SELF_AMOUNT] && shadow_strength>0.f) || light.lit!=100);
     p[SO_BLOOM]=fx.v[SELF_ON] && quality!=QUALITY_LIGHT && bloom_cfg.threshold<100 ? bloom_cfg.gain*.01f:0.f;
     p[SO_BLOOM_THRESHOLD]=bloom_cfg.threshold*.01f;
     p[SO_BLOOM_RANGE]=bloom_cfg.radius;
@@ -1081,7 +1079,7 @@ static void make_parameters(float *p,const int32_t *settings,int quality_global,
     p[SO_GLOW]=light.enabled && quality!=QUALITY_LIGHT ? light.amount*.01f:0.f;
     p[SO_RADIUS]=light.width;
     for(unsigned i=0;i<3;i++)p[SO_GLOW_RGB+i]=((light.rgb>>(8*i))&255)/255.f;
-    p[SO_SELF]=fx.v[SELF_ON]?fx.v[SELF_AMOUNT]*.01f:0.f;
+    p[SO_SELF]=fx.v[SELF_ON]?scene_clamp(fx.v[SELF_AMOUNT]*.01f*shadow_strength,0.f,1.f):0.f;
     p[SO_SHADE_SPEC]=(lights.pair[0][0]-100)*.01f;
     p[SO_SHADE_RIM]=(lights.pair[0][1]-100)*.01f;
     for(unsigned c=0;c<3;c++){
@@ -1089,7 +1087,8 @@ static void make_parameters(float *p,const int32_t *settings,int quality_global,
         p[SO_SHADE_RIM_RGB+c]=(lights.pair[c+1][1]-lights.pair[0][1])*.01f;
     }
     p[SO_SELF_FORM]=fx.v[SELF_FORM]*.01f;
-    p[SO_SELF_EDGE]=quality==QUALITY_LIGHT?0.f:fx.v[SELF_SOFT]*(quality==QUALITY_FULL?.018f:.010f);
+    p[SO_SELF_EDGE]=quality==QUALITY_LIGHT?0.f:scene_clamp(fx.v[SELF_SOFT]*(quality==QUALITY_FULL?.022f:.014f)*shadow_radius,0.f,4.4f);
+    p[SO_SELF_DEPTH_BIAS]=shadow_depth_bias;
     float grad=.12f+fx.v[SELF_GRAD]*.011f;
     p[SO_SELF_SCALE]=1.f/grad;
     p[SO_SELF_BIAS]=.5f-.5f/grad;
@@ -1315,6 +1314,6 @@ static void init_settings(void){
     publish_settings();
 }
 
-#include "panel.inc"
+#include "f1_settings.inc"
 
 #include "entry.inc"

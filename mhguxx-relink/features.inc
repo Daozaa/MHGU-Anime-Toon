@@ -4,6 +4,8 @@ enum { AIR_ON, AIR_AMOUNT, AIR_START, AIR_AUTO, AIR_RGB, SELF_ON=AIR_RGB+3,
 typedef struct { unsigned magic; int v[FX_COUNT]; } FeatureSettings;
 #define FX_DEFAULTS { 0x38385441, {0,25,200,50,255,255,255,1,25,100,100,100,75,27,27} }
 static FeatureSettings fx=FX_DEFAULTS;
+// F1 tuning is global and does not change the existing preset record.
+static float shadow_strength=1.f, shadow_radius=1.f, shadow_depth_bias=1.f;
 
 static void update_legacy_shadow_color(FeatureSettings *settings)
 {
@@ -69,14 +71,6 @@ static bool shadow_lights_file(void)
         lights.pair[2][0],lights.pair[2][1],lights.pair[3][0],lights.pair[3][1]);
     return closed && ok;
 }
-static bool feature_color(unsigned first,const char *label)
-{
-    float color[3];
-    for(unsigned c=0;c<3;c++) color[c]=fx.v[first+c]/255.f;
-    if(!igColorEdit3(label,color,0)) return false;
-    for(unsigned c=0;c<3;c++) fx.v[first+c]=color[c]<0?0:color[c]>1?255:(int)(color[c]*255.f+.5f);
-    return true;
-}
 // Separate file so upgrades never replace any existing shadow or material settings.
 typedef struct { unsigned magic; int lit,enabled,amount,width; unsigned rgb,reserved; } HunterLight;
 #define LIGHT_DEFAULT {0x314c4841,115,0,75,12,0xffff00,0}
@@ -130,99 +124,3 @@ static void reset_shadow_group(bool on)
     bloom_cfg=(HunterBloom)BLOOM_DEFAULT;
     set_shadow_group(on);
 }
-
-static bool packed_color(const char *label,unsigned *value)
-{
-    float color[3];
-    for(unsigned i=0;i<3;i++)color[i]=((*value>>(8*i))&255)/255.f;
-    if(!igColorEdit3(label,color,0))return false;
-    *value=0;
-    for(unsigned i=0;i<3;i++)
-        *value|=(color[i]<0?0u:color[i]>1?255u:(unsigned)(color[i]*255.f+.5f))<<(8*i);
-    return true;
-}
-
-static int shadow_page,zone;
-#define SL(i,label,fmt) changed|=igSliderInt(label,&fx.v[i],fx_low[i],fx_high[i],fmt,0)
-static bool shadow_panel(void)
-{
-    bool changed=false;
-    if(!igCollapsingHeader_TreeNodeFlags("自阴影与辉光参数##shadowControls",0))return false;
-    igCombo_Str("调节项目",&shadow_page,"角色自阴影\0阴影分区\0人物辉光\0",3);
-    if(!fx.v[SELF_ON])igTextUnformatted("顶部开关已关闭，调整后开启即可查看。",0);
-    else if(shadow_page>=2){
-        if(!settings[TOON_hunter_enabled])igTextUnformatted("请先开启猎人效果。",0);
-        else igTextUnformatted("辉光在村庄和任务中显示，强度为零时关闭。",0);
-    }
-    if(shadow_page==0){
-        changed|=igSliderInt("受光面亮度",&light.lit,0,200,"%d%%",0);
-        SL(SELF_AMOUNT,"阴影强度","%d%%");
-        SL(SELF_SOFT,"柔和度","%d%%");
-        SL(SELF_GRAD,"明暗过渡","%d%%");
-        SL(SELF_FORM,"背光面强度","%d%%");
-        changed|=feature_color(SELF_RGB,"阴影颜色");
-    }else if(shadow_page==1){
-        igCombo_Str("阴影分区",&zone,"衣料与未标记区域\0皮肤 · 红通道\0头发 · 绿通道\0金属 · 蓝通道\0",4);
-        changed|=igSliderInt("阴影内高光",&lights.pair[zone][0],0,200,"%d%%",0);
-        changed|=igSliderInt("阴影内边缘光",&lights.pair[zone][1],0,200,"%d%%",0);
-        if(!profiles.masks)igTextUnformatted("遮罩已关闭，全身沿用未标记区域。",0);
-        if(igButton("重置此阴影分区",(struct ImVec2){0,0})){
-            copy_bytes(lights.pair[zone],default_lights.pair[zone],sizeof(lights.pair[0]));
-            changed=true;
-        }
-        igSameLine(0,8);
-        if(igButton("重置全部阴影分区",(struct ImVec2){0,0})){
-            lights=default_lights;changed=true;
-        }
-    }else{
-        changed|=igSliderInt("辉光阈值",&bloom_cfg.threshold,0,100,"%d%%",0);
-        changed|=igSliderInt("辉光强度",&bloom_cfg.gain,0,400,"%d%%",0);
-        changed|=igSliderInt("辉光范围",&bloom_cfg.radius,4,64,"%d px",0);
-        changed|=packed_color("辉光颜色",&bloom_cfg.tint);
-        if(igButton("重置人物辉光",(struct ImVec2){0,0})){
-            bloom_cfg=(HunterBloom)BLOOM_DEFAULT;
-            set_shadow_group(fx.v[SELF_ON]);changed=true;
-        }
-    }
-    if(igButton("重置自阴影与辉光参数",(struct ImVec2){0,0})){
-        reset_shadow_group(fx.v[SELF_ON]);changed=true;
-    }
-    return changed;
-}
-
-static bool edge_glow_panel(void)
-{
-    if(!igCollapsingHeader_TreeNodeFlags("边缘辉光##edgeGlowControls",0))return false;
-    bool on=light.enabled;
-    bool changed=igCheckbox("启用边缘辉光",&on);
-    light.enabled=on;
-    changed|=igSliderInt("边缘辉光强度",&light.amount,0,150,"%d%%",0);
-    changed|=igSliderInt("边缘辉光半径",&light.width,2,24,"%d px",0);
-    changed|=packed_color("边缘辉光颜色",&light.rgb);
-    if(igButton("重置边缘辉光",(struct ImVec2){0,0})){
-        int lit=light.lit;
-        light=(HunterLight)LIGHT_DEFAULT;
-        light.lit=lit;
-        changed=true;
-    }
-    return changed;
-}
-
-static bool air_panel(void)
-{
-    if(!igCollapsingHeader_TreeNodeFlags("场景空气透视##airControls",0))return false;
-    static const FeatureSettings defaults=FX_DEFAULTS;
-    igTextUnformatted("独立保存，不随预设切换。",0);
-    bool on=fx.v[AIR_ON],changed=igCheckbox("启用空气透视",&on);
-    fx.v[AIR_ON]=on;
-    SL(AIR_AMOUNT,"远景浓度","%d%%");
-    SL(AIR_START,"起雾距离","%d");
-    SL(AIR_AUTO,"跟随场景雾色","%d%%");
-    changed|=feature_color(AIR_RGB,"自定雾色");
-    if(igButton("重置空气透视",(struct ImVec2){0,0})){
-        for(unsigned i=0;i<SELF_ON;i++)fx.v[i]=defaults.v[i];
-        changed=true;
-    }
-    return changed;
-}
-#undef SL

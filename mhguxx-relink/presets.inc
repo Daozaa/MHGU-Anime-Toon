@@ -21,8 +21,6 @@ typedef struct {
 static ToonBank bank, scratch;
 static const char *const bank_paths[]={"anime_toon_a.bin","anime_toon_b.bin"};
 static bool storage_ready;
-static int selected_preset, confirm_slot=-1;
-static const char *preset_result;
 static void capture_snapshot(ToonSnapshot *p) {
     copy_bytes(p->shared,settings,sizeof(settings));
     copy_bytes(&p->groups,&profiles,sizeof(profiles));
@@ -80,75 +78,32 @@ static void restore_settings(void) {
     if(ok && bank.used<(1u<<PRESET_COUNT) && valid_snapshot(&bank.active)){
         for(unsigned i=0;i<PRESET_COUNT;i++)
             if((bank.used&(1u<<i)) && !valid_snapshot(&bank.slots[i]))bank.used&=~(1u<<i);
-        if(!dirty_frames){
-            apply_snapshot(&bank.active);
-            trace("[Anime Toon] restored revision=%u slots=%x hunter=%d",bank.header.serial,bank.used,settings[TOON_hunter_enabled]);
-        }
+        apply_snapshot(&bank.active);
+        trace("[Anime Toon] restored revision=%u slots=%x hunter=%d",bank.header.serial,bank.used,settings[TOON_hunter_enabled]);
     }else{
         bank.used=0;
-        if(ok)save_status=-1;
+        capture_snapshot(&bank.active);
         trace("[Anime Toon] using packaged or legacy settings");
     }
 }
-static bool save_settings(void) {
-    save_status=-1;
-    capture_snapshot(&bank.active);
+static bool commit_bank(void) {
     if(!storage_ready || !valid_snapshot(&bank.active) || !storage_mount())return false;
     bool ok=record_commit(bank_paths,&bank.header,&scratch.header,sizeof(bank),0x31425441);
-
-    if(ok){save_status=1;dirty_frames=0;}
-    trace("[Anime Toon] saved=%u revision=%u slots=%x hunter=%d shadow=%d bloom=%d edge=%d outline=%d",ok,bank.header.serial,bank.used,settings[TOON_hunter_enabled],fx.v[SELF_ON],bloom_cfg.enabled,light.enabled,settings[TOON_outline]);
+    trace("[Anime Toon] saved=%u revision=%u slots=%x hunter=%d shadow=%d bloom=%d edge=%d outline=%d",
+          ok,bank.header.serial,bank.used,bank.active.shared[TOON_hunter_enabled],
+          bank.active.atmosphere.v[SELF_ON],bank.active.bloom.enabled,bank.active.glow.enabled,
+          bank.active.shared[TOON_outline]);
     return ok;
 }
-static void store_preset(unsigned i) {
-    static ToonSnapshot backup;
+static bool store_preset(unsigned i) {
+    ToonSnapshot backup=bank.slots[i];
     unsigned old=bank.used;
-    copy_bytes(&backup,&bank.slots[i],sizeof(backup));
     capture_snapshot(&bank.slots[i]);
     static const FeatureSettings neutral=FX_DEFAULTS;
     for(unsigned j=AIR_ON;j<SELF_ON;j++)bank.slots[i].atmosphere.v[j]=neutral.v[j];
     bank.used|=1u<<i;
-    if(save_settings())preset_result="预设已保存";
-    else{
-        bank.used=old;
-        copy_bytes(&bank.slots[i],&backup,sizeof(backup));
-        preset_result="保存失败，原预设已保留";
-    }
-    confirm_slot=-1;
-}
-static void preset_panel(void) {
-    if(!igCollapsingHeader_TreeNodeFlags("我的预设##AnimeToonPresets",0)){
-        confirm_slot=-1;
-        return;
-    }
-    if(!storage_ready){igTextUnformatted("等待存档目录就绪",0);return;}
-    if(igCombo_Str("预设槽",&selected_preset,"预设 1\0预设 2\0预设 3\0预设 4\0预设 5\0预设 6\0",6)){
-        confirm_slot=-1;
-        preset_result=0;
-    }
-    if((unsigned)selected_preset>=PRESET_COUNT)return;
-    bool filled=bank.used&(1u<<selected_preset);
-    // Stable ImGui IDs preserve controller focus as the two buttons change labels.
-    if(confirm_slot==selected_preset){
-        if(igButton("确认覆盖###ToonStore",(struct ImVec2){0,0}))store_preset(selected_preset);
-        igSameLine(0,10);
-        if(igButton("取消覆盖###ToonApply",(struct ImVec2){0,0}))confirm_slot=-1;
-    }else{
-        if(igButton("保存当前效果###ToonStore",(struct ImVec2){0,0})){
-            if(filled){confirm_slot=selected_preset;preset_result=0;}
-            else {
-                store_preset(selected_preset);
-                filled=bank.used&(1u<<selected_preset);
-            }
-        }
-        igSameLine(0,10);
-        if(!filled)igTextUnformatted("空槽",0);
-        else if(igButton("应用预设###ToonApply",(struct ImVec2){0,0})){
-            apply_snapshot(&bank.slots[selected_preset]);
-            if(save_settings())preset_result="已应用并保存";
-            else {dirty_frames=180;preset_result="已应用，将重试保存";}
-        }
-    }
-    if(preset_result)igTextUnformatted(preset_result,0);
-
+    if(commit_bank())return true;
+    bank.used=old;
+    bank.slots[i]=backup;
+    return false;
 }

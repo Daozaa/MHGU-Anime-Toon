@@ -106,59 +106,6 @@ static uint64_t igImFileRead(void *dst,uint64_t size,uint64_t count,unsigned h){
     files[h].offset+=size*count;return count;
 }
 
-// Relink UI. The tree API needs a matching end for both open and closed nodes.
-static bool group_open;
-static void end_group(void){if(group_open)rm.ui_tree_end(api);group_open=false;}
-static bool igCollapsingHeader_TreeNodeFlags(const char *s,int flags){
-    (void)flags;end_group();group_open=true;return rm.ui_tree(api,s)!=0;
-}
-static bool igSliderInt(const char *label,int *v,int lo,int hi,const char *fmt,int flags){
-    (void)flags;(void)fmt;
-    double d=rm.ui_slider(api,label,*v,lo,hi,1);
-    int n=d<lo?lo:d>hi?hi:(int)(d+(d<0?-.5:.5));
-    if(*v==n)return false;
-    *v=n;return true;
-}
-static bool igCheckbox(const char *label,bool *v){
-    bool n=rm.ui_checkbox(api,label,*v)!=0;
-    if(*v==n)return false;
-    *v=n;return true;
-}
-struct ImVec2{float x,y;};
-static bool igButton(const char *label,struct ImVec2 ignored){(void)ignored;return rm.ui_button(api,label)!=0;}
-// The F1 window can claim popup focus every frame in bda3906c. Inline
-// choices stay usable with F1 open and never need to steal focus from it.
-static const char *expanded;
-static bool igCombo_Str(const char *label,int *v,const char *opts,int count){
-    char buf[192];const char *items[12];
-    int n=0;
-    while(*opts && n<count && n<12){items[n++]=opts;opts+=strlen(opts)+1;}
-    if(!n)return false;
-    if(*v<0 || *v>=n)*v=0;
-    snprintf(buf,sizeof buf,"%s   %s   %s###pick-%s",label,items[*v],expanded==label?"-":"+",label);
-    if(rm.ui_button(api,buf))expanded=expanded==label?NULL:label;
-    if(expanded==label)for(int i=0;i<n;i++){
-        snprintf(buf,sizeof buf,"  %s  %s##%s-%d",i==*v?"*":" ",items[i],label,i);
-        if(rm.ui_button(api,buf)){
-            expanded=NULL;
-            if(i==*v)return false;
-            *v=i;return true;
-        }
-    }
-    return false;
-}
-static bool igColorEdit3(const char *label,float *value,int flags){
-    bool changed=false;
-    for(int i=0;i<3;i++){
-        char name[180];snprintf(name,sizeof name,"%c · %s","RGB"[i],label);
-        int v=(int)(255*value[i]+.5f);
-        if(igSliderInt(name,&v,0,255,"%d",flags)){value[i]=v/255.f;changed=true;}
-    }
-    return changed;
-}
-static void igSameLine(float a,float b){(void)a;(void)b;}
-static void igTextUnformatted(const char *s,const char *end){(void)end;rm.ui_text(api,s);}
-
 static size_t gpu_live,gpu_peak;
 static RmNativeGuestArenaStatsFn arena_stats;
 static unsigned gpu_failures;
